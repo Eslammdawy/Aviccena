@@ -1,9 +1,14 @@
 import type { RequestHandler } from "express";
-import { formatCairoLocalDateTime } from "../utils/time.js";
+import { formatCairoIsoTimestamp } from "../utils/time.js";
 
 export interface RequestLoggerOptions {
   enabled?: boolean;
   log?: (line: string) => void;
+}
+
+export function stripQueryString(url: string): string {
+  const queryIndex = url.indexOf("?");
+  return queryIndex === -1 ? url : url.slice(0, queryIndex);
 }
 
 export function requestLogger(options: RequestLoggerOptions = {}): RequestHandler {
@@ -17,10 +22,27 @@ export function requestLogger(options: RequestLoggerOptions = {}): RequestHandle
     }
 
     const startNs = process.hrtime.bigint();
+    const pathOnly = stripQueryString(req.originalUrl || req.url);
+    let logged = false;
+
     res.on("finish", () => {
+      if (logged) {
+        return;
+      }
+      logged = true;
       const durationMs = Number(process.hrtime.bigint() - startNs) / 1_000_000;
-      const timestamp = formatCairoLocalDateTime();
-      log(`[${timestamp}] ${req.method} ${req.originalUrl} ${res.statusCode} ${durationMs.toFixed(1)}ms`);
+      const timestamp = formatCairoIsoTimestamp();
+      log(`[${timestamp}] ${req.method} ${pathOnly} ${res.statusCode} ${durationMs.toFixed(1)}ms`);
+    });
+
+    res.on("close", () => {
+      if (logged || res.writableFinished) {
+        return;
+      }
+      logged = true;
+      const durationMs = Number(process.hrtime.bigint() - startNs) / 1_000_000;
+      const timestamp = formatCairoIsoTimestamp();
+      log(`[${timestamp}] ${req.method} ${pathOnly} ABORTED ${durationMs.toFixed(1)}ms`);
     });
 
     next();

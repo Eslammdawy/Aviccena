@@ -1,5 +1,7 @@
 import type { ErrorRequestHandler, RequestHandler } from "express";
 import { ZodError } from "zod";
+import { formatCairoIsoTimestamp } from "../utils/time.js";
+import { stripQueryString } from "./requestLogger.js";
 
 export class AppError extends Error {
   readonly statusCode: number;
@@ -15,8 +17,13 @@ export class AppError extends Error {
   }
 }
 
+export interface ErrorHandlerOptions {
+  logError?: (line: string) => void;
+}
+
 export const notFoundHandler: RequestHandler = (req, _res, next) => {
-  next(new AppError(404, "NOT_FOUND", `Route not found: ${req.method} ${req.originalUrl}`));
+  const pathOnly = stripQueryString(req.originalUrl || req.url);
+  next(new AppError(404, "NOT_FOUND", `Route not found: ${req.method} ${pathOnly}`));
 };
 
 function isMalformedJsonError(err: unknown): err is SyntaxError {
@@ -28,59 +35,91 @@ function isMalformedJsonError(err: unknown): err is SyntaxError {
   );
 }
 
-export const errorHandler: ErrorRequestHandler = (err, _req, res, next) => {
-  if (res.headersSent) {
-    next(err);
-    return;
+function isPayloadTooLargeError(err: unknown): boolean {
+  if (typeof err !== "object" || err === null) {
+    return false;
   }
 
-  if (err instanceof AppError) {
-    res.status(err.statusCode).json({
-      error: {
-        code: err.code,
-        message: err.message,
-        ...(err.details !== undefined ? { details: err.details } : {}),
-      },
-    });
-    return;
-  }
+  const record = err as { type?: unknown; status?: unknown; statusCode?: unknown };
+  return (
+    record.type === "entity.too.large" ||
+    record.status === 413 ||
+    record.statusCode === 413
+  );
+}
 
-  if (err instanceof ZodError) {
-    res.status(400).json({
-      error: {
-        code: "VALIDATION_ERROR",
-        message: "Request validation failed",
-        details: err.flatten(),
-      },
-    });
-    return;
-  }
-
-  if (isMalformedJsonError(err)) {
-    res.status(400).json({
-      error: {
-        code: "INVALID_JSON",
-        message: "Invalid JSON payload",
-      },
-    });
-    return;
-  }
-
+function defaultLogError(line: string): void {
   if (process.env.NODE_ENV !== "test") {
-    console.error("Unhandled error:", err);
+    console.error(line);
   }
+}
 
-  const message =
-    process.env.NODE_ENV === "production"
-      ? "Internal server error"
-      : err instanceof Error
-        ? err.message
-        : "Internal server error";
+export function createErrorHandler(options: ErrorHandlerOptions = {}): ErrorRequestHandler {
+  const logError = options.logError ?? defaultLogError;
 
-  res.status(500).json({
-    error: {
-      code: "INTERNAL_ERROR",
-      message,
-    },
-  });
-};
+  return (err, req, res, next) => {
+    if (res.headersSent) {
+      next(err);
+      return;
+    }
+
+    if (err instanceof AppError) {
+      res.status(err.statusCode).json({
+        error: {
+          code: err.code,
+          message: err.message,
+          ...(err.details !== undefined ? { details: err.details } : {}),
+        },
+      });
+      return;
+    }
+
+    if (err instanceof ZodError) {
+      res.status(400).json({
+        error: {
+          code: "VALIDATION_ERROR",
+          message: "Request validation failed",
+          details: err.flatten(),
+        },
+      });
+      return;
+    }
+
+    if (isPayloadTooLargeError(err)) {
+      res.status(413).json({
+        error: {
+          code: "PAYLOAD_TOO_LARGE",
+          message: "Request payload too large",
+        },
+      });
+      return;
+    }
+
+    if (isMalformedJsonError(err)) {
+      res.status(400).json({
+        error: {
+          code: "INVALID_JSON",
+          message: "Invalid JSON payload",
+        },
+      });
+      return;
+    }
+
+    const pathOnly = stripQueryString(req.originalUrl || req.url);
+    const errorDetail =
+      err instanceof Error
+        ? `${err.name}: ${err.message}${err.stack ? `\n${err.stack}` : ""}`
+        : "Non-Error thrown";
+
+    logError(`[${formatCairoIsoTimestamp()}] ERROR ${req.method} ${pathOnly} - ${errorDetail}`);
+
+    res.status(500).json({
+      error: {
+        code: "INTERNAL_ERROR",
+        message: "Internal server error",
+      },
+    });
+  };
+}
+
+export const errorHandler: ErrorRequestHandler = createErrorHandler();

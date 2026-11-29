@@ -1,11 +1,18 @@
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type Database from "better-sqlite3";
+import { fileURLToPath } from "node:url";
+import Database from "better-sqlite3";
 import { afterEach, describe, expect, it } from "vitest";
 import { formatCairoIsoTimestamp } from "../utils/time.js";
 import { openDatabase } from "./connection.js";
-import { computeSqlChecksum, runMigrations } from "./migrator.js";
+import {
+  assertMigrationsUpToDate,
+  checkMigrationStatus,
+  computeSqlChecksum,
+  runMigrations,
+} from "./migrator.js";
 
 interface SchemaMigrationRow {
   filename: string;
@@ -13,7 +20,10 @@ interface SchemaMigrationRow {
   applied_at: string;
 }
 
-describe("SQL migration runner and Cairo timestamps", () => {
+const serverRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+const repoRoot = path.resolve(serverRoot, "..");
+
+describe("SQL migration runner, startup checks, and Cairo timestamps", () => {
   const tempDirs: string[] = [];
   const openDbs: Database.Database[] = [];
 
@@ -28,16 +38,17 @@ describe("SQL migration runner and Cairo timestamps", () => {
     }
   });
 
-  function setupWorkspace(): { db: Database.Database; migrationsDir: string } {
+  function setupWorkspace(): { db: Database.Database; dbPath: string; migrationsDir: string } {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "avicenna-migrate-"));
     tempDirs.push(dir);
     const migrationsDir = path.join(dir, "migrations");
     fs.mkdirSync(migrationsDir, { recursive: true });
 
-    const db = openDatabase(path.join(dir, "test.sqlite"));
+    const dbPath = path.join(dir, "test.sqlite");
+    const db = openDatabase(dbPath);
     openDbs.push(db);
 
-    return { db, migrationsDir };
+    return { db, dbPath, migrationsDir };
   }
 
   it("formats Africa/Cairo ISO 8601 timestamps dynamically for winter (+02:00) and summer DST (+03:00)", () => {
@@ -113,7 +124,6 @@ describe("SQL migration runner and Cairo timestamps", () => {
     const first = runMigrations(db, migrationsDir);
     expect(first).toEqual({ applied: ["001_init.sql"], skipped: [] });
 
-    // Rewrite same SQL with LF instead of CRLF
     fs.writeFileSync(filePath, "CREATE TABLE alpha (id INTEGER PRIMARY KEY);\n");
     const second = runMigrations(db, migrationsDir);
     expect(second).toEqual({ applied: [], skipped: ["001_init.sql"] });
@@ -188,5 +198,139 @@ describe("SQL migration runner and Cairo timestamps", () => {
 
     const recorded = db.prepare("SELECT filename FROM schema_migrations").all();
     expect(recorded).toEqual([]);
+  });
+
+  it("checks migration status read-only without creating schema_migrations or mutating the database", () => {
+    const { db, dbPath, migrationsDir } = setupWorkspace();
+    const filePath = path.join(migrationsDir, "001_init.sql");
+    fs.writeFileSync(filePath, "CREATE TABLE alpha (id INTEGER PRIMARY KEY);\n");
+
+    expect(() => assertMigrationsUpToDate(db, migrationsDir)).toThrowError(
+      /pending migration\(s\): 001_init\.sql/i,
+    );
+
+    const schemaTable = db
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'")
+      .get();
+    expect(schemaTable).toBeUndefined();
+
+    runMigrations(db, migrationsDir);
+    db.close();
+
+    const readonlyDb = new Database(dbPath, { readonly: true });
+    openDbs.push(readonlyDb);
+
+    expect(checkMigrationStatus(readonlyDb, migrationsDir)).toEqual({
+      applied: ["001_init.sql"],
+      pending: [],
+    });
+    expect(() => assertMigrationsUpToDate(readonlyDb, migrationsDir)).not.toThrow();
+
+    fs.writeFileSync(path.join(migrationsDir, "002_next.sql"), "CREATE TABLE beta (id INTEGER);\n");
+    expect(() => assertMigrationsUpToDate(readonlyDb, migrationsDir)).toThrowError(
+      /pending migration\(s\): 002_next\.sql/i,
+    );
+
+    fs.writeFileSync(filePath, "CREATE TABLE alpha (id INTEGER PRIMARY KEY, tampered TEXT);\n");
+    expect(() => assertMigrationsUpToDate(readonlyDb, migrationsDir)).toThrowError(
+      /Checksum mismatch.*001_init\.sql/,
+    );
+  });
+
+  it("never invokes migrate automatically in package scripts", () => {
+    const rootPkg = JSON.parse(fs.readFileSync(path.join(repoRoot, "package.json"), "utf8")) as {
+      scripts: Record<string, string>;
+    };
+    const serverPkg = JSON.parse(fs.readFileSync(path.join(serverRoot, "package.json"), "utf8")) as {
+      scripts: Record<string, string>;
+    };
+
+    for (const key of ["dev", "dev:server", "dev:client", "build", "typecheck"]) {
+      expect(rootPkg.scripts[key]).not.toContain("migrate");
+    }
+    for (const key of ["dev", "start", "build", "typecheck"]) {
+      expect(serverPkg.scripts[key]).not.toContain("migrate");
+    }
+    expect(serverPkg.scripts.migrate).toBe("tsx src/db/migrate.ts");
+    expect(serverPkg.scripts["migrate:prod"]).toBe("node dist/db/migrate.js");
+    expect(rootPkg.scripts["migrate:prod"]).toBe("npm run migrate:prod --workspace=@avicenna/server");
+  });
+
+  it("runs migrations from built dist output including .sql files, and aborts server startup when pending or inconsistent", () => {
+    const tscBin = path.join(repoRoot, "node_modules", "typescript", "bin", "tsc");
+    const copyScript = path.join(serverRoot, "scripts", "copy-migrations.mjs");
+
+    const tscRes = spawnSync(process.execPath, [tscBin, "-p", "tsconfig.build.json"], {
+      cwd: serverRoot,
+      encoding: "utf8",
+    });
+    expect(tscRes.status).toBe(0);
+
+    const copyRes = spawnSync(process.execPath, [copyScript], {
+      cwd: serverRoot,
+      encoding: "utf8",
+    });
+    expect(copyRes.status).toBe(0);
+
+    const distMigrationsDir = path.join(serverRoot, "dist", "db", "migrations");
+    const tempSql1 = path.join(distMigrationsDir, "001_built_test.sql");
+    const tempSql2 = path.join(distMigrationsDir, "002_pending_test.sql");
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "avicenna-dist-migrate-"));
+    tempDirs.push(tmpDir);
+    const dbPath = path.join(tmpDir, "prod.sqlite");
+
+    const envVars = {
+      ...process.env,
+      DATABASE_PATH: dbPath,
+      HOST: "127.0.0.1",
+      PORT: "3001",
+    };
+
+    try {
+      fs.writeFileSync(
+        tempSql1,
+        "CREATE TABLE built_check (id INTEGER PRIMARY KEY, label TEXT NOT NULL);\nINSERT INTO built_check (id, label) VALUES (1, 'from-dist');\n",
+      );
+
+      const migrateRes = spawnSync(process.execPath, [path.join("dist", "db", "migrate.js")], {
+        cwd: serverRoot,
+        env: envVars,
+        encoding: "utf8",
+      });
+      expect(migrateRes.status, migrateRes.stderr).toBe(0);
+      expect(migrateRes.stdout).toContain("001_built_test.sql");
+
+      const verifyDb = new Database(dbPath, { readonly: true });
+      openDbs.push(verifyDb);
+      expect(verifyDb.prepare("SELECT id, label FROM built_check").all()).toEqual([
+        { id: 1, label: "from-dist" },
+      ]);
+      verifyDb.close();
+
+      // Pending migration causes built server startup to abort without modifying DB
+      fs.writeFileSync(tempSql2, "CREATE TABLE should_not_exist (id INTEGER PRIMARY KEY);\n");
+      const pendingStartRes = spawnSync(process.execPath, [path.join("dist", "index.js")], {
+        cwd: serverRoot,
+        env: envVars,
+        encoding: "utf8",
+      });
+      expect(pendingStartRes.status).toBe(1);
+      expect(pendingStartRes.stderr).toContain("pending migration");
+
+      // Inconsistent migration (tampered file) causes built server startup to abort
+      fs.unlinkSync(tempSql2);
+      fs.writeFileSync(tempSql1, "CREATE TABLE tampered (id INTEGER);\n");
+      const inconsistentStartRes = spawnSync(process.execPath, [path.join("dist", "index.js")], {
+        cwd: serverRoot,
+        env: envVars,
+        encoding: "utf8",
+      });
+      expect(inconsistentStartRes.status).toBe(1);
+      expect(inconsistentStartRes.stderr).toContain("Checksum mismatch");
+    } finally {
+      fs.rmSync(tempSql1, { force: true });
+      fs.rmSync(tempSql2, { force: true });
+    }
   });
 });

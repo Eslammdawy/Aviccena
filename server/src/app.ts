@@ -1,18 +1,25 @@
 import type Database from "better-sqlite3";
 import express, { type Express } from "express";
 import { verifyDatabase } from "./db/connection.js";
-import { errorHandler, notFoundHandler } from "./middleware/errorHandler.js";
+import { createErrorHandler, notFoundHandler } from "./middleware/errorHandler.js";
 import { requestLogger } from "./middleware/requestLogger.js";
 
 export interface CreateAppOptions {
   enableRequestLogging?: boolean;
+  logRequest?: (line: string) => void;
+  logError?: (line: string) => void;
 }
 
 export function createApp(db: Database.Database, options: CreateAppOptions = {}): Express {
   const app = express();
 
-  app.use(requestLogger({ enabled: options.enableRequestLogging }));
-  app.use(express.json());
+  app.use(
+    requestLogger({
+      enabled: options.enableRequestLogging,
+      log: options.logRequest,
+    }),
+  );
+  app.use(express.json({ limit: "100kb" }));
 
   app.get("/api/health", (_req, res) => {
     const isConnected = verifyDatabase(db);
@@ -25,7 +32,7 @@ export function createApp(db: Database.Database, options: CreateAppOptions = {})
   });
 
   app.use(notFoundHandler);
-  app.use(errorHandler);
+  app.use(createErrorHandler({ logError: options.logError }));
 
   return app;
 }

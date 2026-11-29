@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import type Database from "better-sqlite3";
 import { formatCairoIsoTimestamp } from "../utils/time.js";
 
@@ -26,6 +27,22 @@ export interface RunMigrationsOptions {
 export interface RunMigrationsResult {
   applied: string[];
   skipped: string[];
+}
+
+export interface MigrationStatus {
+  applied: string[];
+  pending: string[];
+}
+
+interface ValidatedMigrations {
+  applied: string[];
+  pending: MigrationFile[];
+}
+
+export function resolveDefaultMigrationsDir(): string {
+  const __filename = fileURLToPath(import.meta.url);
+  const __dirname = path.dirname(__filename);
+  return path.resolve(__dirname, "migrations");
 }
 
 export function computeSqlChecksum(sql: string): string {
@@ -80,31 +97,31 @@ function loadMigrationFiles(migrationsDir: string): MigrationFile[] {
   return migrations;
 }
 
-export function runMigrations(
+function readAppliedRows(db: Database.Database): AppliedMigrationRow[] {
+  const tableExists = db
+    .prepare("SELECT 1 AS present FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'")
+    .get() as { present?: number } | undefined;
+
+  if (tableExists?.present !== 1) {
+    return [];
+  }
+
+  return db
+    .prepare("SELECT filename, checksum, applied_at FROM schema_migrations ORDER BY filename ASC")
+    .all() as AppliedMigrationRow[];
+}
+
+function validateMigrationState(
   db: Database.Database,
   migrationsDir: string,
-  options: RunMigrationsOptions = {},
-): RunMigrationsResult {
-  const now = options.now ?? (() => new Date());
-
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS schema_migrations (
-      filename TEXT PRIMARY KEY,
-      checksum TEXT NOT NULL,
-      applied_at TEXT NOT NULL
-    )
-  `);
-
+): ValidatedMigrations {
   const diskMigrations = loadMigrationFiles(migrationsDir);
   const diskByFilename = new Map<string, MigrationFile>();
   for (const migration of diskMigrations) {
     diskByFilename.set(migration.filename, migration);
   }
 
-  const appliedRows = db
-    .prepare("SELECT filename, checksum, applied_at FROM schema_migrations ORDER BY filename ASC")
-    .all() as AppliedMigrationRow[];
-
+  const appliedRows = readAppliedRows(db);
   const appliedSet = new Set<string>();
   let maxAppliedVersion: number | null = null;
 
@@ -129,11 +146,11 @@ export function runMigrations(
   }
 
   const pending: MigrationFile[] = [];
-  const skipped: string[] = [];
+  const applied: string[] = [];
 
   for (const migration of diskMigrations) {
     if (appliedSet.has(migration.filename)) {
-      skipped.push(migration.filename);
+      applied.push(migration.filename);
       continue;
     }
 
@@ -145,6 +162,49 @@ export function runMigrations(
 
     pending.push(migration);
   }
+
+  return { applied, pending };
+}
+
+export function checkMigrationStatus(
+  db: Database.Database,
+  migrationsDir: string,
+): MigrationStatus {
+  const { applied, pending } = validateMigrationState(db, migrationsDir);
+  return {
+    applied,
+    pending: pending.map((migration) => migration.filename),
+  };
+}
+
+export function assertMigrationsUpToDate(
+  db: Database.Database,
+  migrationsDir: string,
+): void {
+  const status = checkMigrationStatus(db, migrationsDir);
+  if (status.pending.length > 0) {
+    throw new Error(
+      `Database has ${status.pending.length} pending migration(s): ${status.pending.join(", ")}. Run "npm run migrate" before starting the server.`,
+    );
+  }
+}
+
+export function runMigrations(
+  db: Database.Database,
+  migrationsDir: string,
+  options: RunMigrationsOptions = {},
+): RunMigrationsResult {
+  const now = options.now ?? (() => new Date());
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS schema_migrations (
+      filename TEXT PRIMARY KEY,
+      checksum TEXT NOT NULL,
+      applied_at TEXT NOT NULL
+    )
+  `);
+
+  const { applied: skipped, pending } = validateMigrationState(db, migrationsDir);
 
   const insertMigration = db.prepare(
     "INSERT INTO schema_migrations (filename, checksum, applied_at) VALUES (?, ?, ?)",

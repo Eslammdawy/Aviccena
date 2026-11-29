@@ -4,11 +4,16 @@ import os from "node:os";
 import path from "node:path";
 import type Database from "better-sqlite3";
 import express from "express";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { createApp } from "./app.js";
 import { openDatabase } from "./db/connection.js";
-import { AppError, errorHandler, notFoundHandler } from "./middleware/errorHandler.js";
+import {
+  AppError,
+  createErrorHandler,
+  notFoundHandler,
+} from "./middleware/errorHandler.js";
+import { requestLogger } from "./middleware/requestLogger.js";
 
 interface RunningServer {
   baseUrl: string;
@@ -43,7 +48,7 @@ async function startTestServer(app: express.Express): Promise<RunningServer> {
   });
 }
 
-describe("createApp and error handling", () => {
+describe("createApp, request logging, and error handling", () => {
   const tempDirs: string[] = [];
   const openDbs: Database.Database[] = [];
   const servers: RunningServer[] = [];
@@ -103,13 +108,69 @@ describe("createApp and error handling", () => {
     });
   });
 
-  it("returns structured 404 JSON for unknown routes", async () => {
+  it("logs path without query string, omits bodies/headers, includes UTC offset, and logs aborted requests", async () => {
+    const logs: string[] = [];
+    const app = express();
+    app.use(requestLogger({ enabled: true, log: (line) => logs.push(line) }));
+    app.use(express.json({ limit: "100kb" }));
+
+    app.post("/api/echo", (_req, res) => {
+      res.status(200).json({ ok: true });
+    });
+
+    app.get("/api/slow", (_req, res) => {
+      res.status(200);
+      res.flushHeaders();
+      // Leave response open until client aborts
+    });
+
+    const srv = await startTestServer(app);
+    servers.push(srv);
+
+    const postRes = await fetch(`${srv.baseUrl}/api/echo?patient=SecretName&phone=0100123`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: "Bearer secret-token-value",
+      },
+      body: JSON.stringify({ patientName: "SecretBodyPatient" }),
+    });
+    expect(postRes.status).toBe(200);
+
+    const abortController = new AbortController();
+    const slowPromise = fetch(`${srv.baseUrl}/api/slow?mrn=99999`, {
+      signal: abortController.signal,
+    }).catch(() => undefined);
+
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    abortController.abort();
+    await slowPromise;
+    await new Promise((resolve) => setTimeout(resolve, 40));
+
+    expect(logs).toHaveLength(2);
+    const [completedLog, abortedLog] = logs;
+
+    expect(completedLog).toMatch(
+      /^\[\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}\] POST \/api\/echo 200 \d+\.\dms$/,
+    );
+    expect(completedLog).not.toContain("SecretName");
+    expect(completedLog).not.toContain("0100123");
+    expect(completedLog).not.toContain("SecretBodyPatient");
+    expect(completedLog).not.toContain("secret-token-value");
+
+    expect(abortedLog).toMatch(
+      /^\[\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}\] GET \/api\/slow ABORTED \d+\.\dms$/,
+    );
+    expect(abortedLog).not.toContain("99999");
+  });
+
+  it("returns structured 404 JSON without echoing query strings", async () => {
     const db = createTempDb();
     const app = createApp(db, { enableRequestLogging: false });
     const srv = await startTestServer(app);
     servers.push(srv);
 
-    const res = await fetch(`${srv.baseUrl}/api/does-not-exist`);
+    const res = await fetch(`${srv.baseUrl}/api/does-not-exist?patient=Hidden`);
     expect(res.status).toBe(404);
     await expect(res.json()).resolves.toEqual({
       error: {
@@ -119,30 +180,46 @@ describe("createApp and error handling", () => {
     });
   });
 
-  it("returns structured 400 INVALID_JSON for malformed JSON payloads", async () => {
+  it("returns structured 400 INVALID_JSON and 413 PAYLOAD_TOO_LARGE", async () => {
     const db = createTempDb();
     const app = createApp(db, { enableRequestLogging: false });
     const srv = await startTestServer(app);
     servers.push(srv);
 
-    const res = await fetch(`${srv.baseUrl}/api/health`, {
+    const badJsonRes = await fetch(`${srv.baseUrl}/api/health`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: "{bad json",
     });
 
-    expect(res.status).toBe(400);
-    await expect(res.json()).resolves.toEqual({
+    expect(badJsonRes.status).toBe(400);
+    await expect(badJsonRes.json()).resolves.toEqual({
       error: {
         code: "INVALID_JSON",
         message: "Invalid JSON payload",
       },
     });
+
+    const oversizedBody = JSON.stringify({ data: "x".repeat(120 * 1024) });
+    const largeRes = await fetch(`${srv.baseUrl}/api/health`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: oversizedBody,
+    });
+
+    expect(largeRes.status).toBe(413);
+    await expect(largeRes.json()).resolves.toEqual({
+      error: {
+        code: "PAYLOAD_TOO_LARGE",
+        message: "Request payload too large",
+      },
+    });
   });
 
-  it("formats AppError, ZodError, and unexpected errors consistently", async () => {
+  it("hides internal error messages and stacks in every environment and logs safely server-side", async () => {
+    const errorLogs: string[] = [];
     const app = express();
-    app.use(express.json());
+    app.use(express.json({ limit: "100kb" }));
 
     app.get("/app-error", (_req, _res, next) => {
       next(new AppError(409, "CONFLICT", "Branch already exists", { code: "B1" }));
@@ -157,12 +234,15 @@ describe("createApp and error handling", () => {
       }
     });
 
-    app.get("/unexpected", (_req, _res, next) => {
-      next(new Error("Sensitive database stack detail"));
+    app.post("/unexpected", (_req, _res, next) => {
+      const err = Object.assign(new Error("Sensitive database stack detail"), {
+        body: { patientName: "SecretAttached" },
+      });
+      next(err);
     });
 
     app.use(notFoundHandler);
-    app.use(errorHandler);
+    app.use(createErrorHandler({ logError: (line) => errorLogs.push(line) }));
 
     const srv = await startTestServer(app);
     servers.push(srv);
@@ -190,14 +270,49 @@ describe("createApp and error handling", () => {
     expect(zodBody.error.message).toBe("Request validation failed");
     expect(zodBody.error.details?.fieldErrors?.count).toBeDefined();
 
-    process.env.NODE_ENV = "production";
-    const prodRes = await fetch(`${srv.baseUrl}/unexpected`);
-    expect(prodRes.status).toBe(500);
-    await expect(prodRes.json()).resolves.toEqual({
-      error: {
-        code: "INTERNAL_ERROR",
-        message: "Internal server error",
-      },
-    });
+    for (const nodeEnv of ["development", "test", "production"] as const) {
+      process.env.NODE_ENV = nodeEnv;
+      const res = await fetch(`${srv.baseUrl}/unexpected?patient=HiddenQuery`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ patientName: "HiddenBody" }),
+      });
+
+      expect(res.status).toBe(500);
+      await expect(res.json()).resolves.toEqual({
+        error: {
+          code: "INTERNAL_ERROR",
+          message: "Internal server error",
+        },
+      });
+    }
+
+    expect(errorLogs).toHaveLength(3);
+    for (const logLine of errorLogs) {
+      expect(logLine).toMatch(
+        /^\[\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}\] ERROR POST \/unexpected - Error: Sensitive database stack detail/,
+      );
+      expect(logLine).not.toContain("HiddenQuery");
+      expect(logLine).not.toContain("HiddenBody");
+      expect(logLine).not.toContain("SecretAttached");
+    }
+  });
+
+  it("delegates to Express next(err) when headers were already sent", () => {
+    const logError = vi.fn();
+    const handler = createErrorHandler({ logError });
+    const next = vi.fn();
+    const status = vi.fn();
+    const err = new Error("late failure");
+
+    const req = { method: "GET", originalUrl: "/stream" } as express.Request;
+    const res = { headersSent: true, status } as unknown as express.Response;
+
+    handler(err, req, res, next);
+
+    expect(next).toHaveBeenCalledTimes(1);
+    expect(next).toHaveBeenCalledWith(err);
+    expect(status).not.toHaveBeenCalled();
+    expect(logError).not.toHaveBeenCalled();
   });
 });

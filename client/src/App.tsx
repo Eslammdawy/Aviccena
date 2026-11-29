@@ -7,6 +7,8 @@ interface HealthResponse {
   database?: unknown;
 }
 
+const HEALTH_TIMEOUT_MS = 5000;
+
 const STATUS_LABELS: Record<ConnectionStatus, string> = {
   loading: "Loading",
   connected: "Connected",
@@ -28,6 +30,12 @@ export function App() {
     const controller = new AbortController();
     abortRef.current = controller;
 
+    let didTimeout = false;
+    const timeoutId = window.setTimeout(() => {
+      didTimeout = true;
+      controller.abort();
+    }, HEALTH_TIMEOUT_MS);
+
     setStatus("loading");
 
     try {
@@ -35,22 +43,35 @@ export function App() {
         signal: controller.signal,
       });
 
+      if (abortRef.current !== controller) {
+        return;
+      }
+
       if (!response.ok) {
         setStatus("disconnected");
         return;
       }
 
       const data = (await response.json()) as HealthResponse;
+      if (abortRef.current !== controller) {
+        return;
+      }
+
       if (data.status === "ok" && data.database === "connected") {
         setStatus("connected");
       } else {
         setStatus("disconnected");
       }
-    } catch (err) {
-      if (err instanceof DOMException && err.name === "AbortError") {
+    } catch {
+      if (abortRef.current !== controller) {
+        return;
+      }
+      if (!didTimeout && controller.signal.aborted) {
         return;
       }
       setStatus("disconnected");
+    } finally {
+      window.clearTimeout(timeoutId);
     }
   }, []);
 

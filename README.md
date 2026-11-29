@@ -44,8 +44,23 @@ Polyclinic POS and Admin Dashboard designed for ~20 concurrent users across 3 br
 - `npm run dev` — Run backend and frontend dev servers concurrently
 - `npm run dev:server` — Run only `@avicenna/server`
 - `npm run dev:client` — Run only `@avicenna/client`
+- `npm run migrate` — Run pending `.sql` migrations via `tsx` (`server/src/db/migrations/`)
+- `npm run migrate:prod` — Run pending `.sql` migrations from the built output (`server/dist/db/migrate.js`)
+- `npm test` — Run the Vitest suite
 - `npm run typecheck` — Type-check both workspaces (`tsc --noEmit`)
-- `npm run build` — Build both `@avicenna/server` and `@avicenna/client`
+- `npm run build` — Build both `@avicenna/server` (including `.sql` migrations) and `@avicenna/client`
+
+## Database Migrations
+
+Migrations never run automatically on server startup. On startup, the server checks migration status read-only and exits with an error if migrations are pending or inconsistent.
+
+> **Important:** Always back up the production SQLite database before running migrations:
+>
+> ```bash
+> sqlite3 data/avicenna.sqlite ".backup 'data/avicenna-pre-migrate.sqlite'"
+> ```
+>
+> (Or stop the server and copy `data/avicenna.sqlite` along with any `-wal`/`-shm` files to a safe backup location) before running `npm run migrate` or `npm run migrate:prod`.
 
 ## Verifying the Initial Scaffold
 
