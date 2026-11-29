@@ -20,6 +20,7 @@ Engineering rules and project conventions for **Avicenna Polyclinics** (POS & Ad
    - Store timestamps in SQLite as local datetime strings without offset: `YYYY-MM-DD HH:mm:ss` in `Africa/Cairo` local time.
    - Always compute timestamps explicitly in `Africa/Cairo` (never rely on bare SQLite `CURRENT_TIMESTAMP`, which uses UTC).
    - Keep the 1-hour autumn DST fall-back ambiguity in mind when writing time-range queries or shift cutoffs.
+   - Exception: `schema_migrations.applied_at` stores `Africa/Cairo` time in ISO 8601 format **including the dynamic IANA offset** (e.g. `2026-11-29T16:55:00+02:00` in winter, `+03:00` during summer DST), computed via the `Africa/Cairo` IANA time zone (never hardcode the offset).
 
 5. **Never commit secrets**
    - Never commit `.env` files, API keys, JWT/session secrets, passwords, certificates, or SQLite database files (`*.db`, `*.sqlite*`, `data/`).

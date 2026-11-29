@@ -13,6 +13,8 @@
     "dev:server": "npm run dev --workspace=@avicenna/server",
     "dev:client": "npm run dev --workspace=@avicenna/client",
     "build": "npm run build --workspace=@avicenna/server && npm run build --workspace=@avicenna/client",
+    "migrate": "npm run migrate --workspace=@avicenna/server",
+    "test": "npm test --workspace=@avicenna/server",
     "typecheck": "npm run typecheck --workspace=@avicenna/server && npm run typecheck --workspace=@avicenna/client"
   },
   "devDependencies": {
