@@ -1,0 +1,21 @@
+{
+  "name": "avicenna-polyclinics",
+  "private": true,
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "workspaces": [
+    "client",
+    "server"
+  ],
+  "scripts": {
+    "dev": "concurrently -n server,client -c blue,green \"npm run dev --workspace=@avicenna/server\" \"npm run dev --workspace=@avicenna/client\"",
+    "dev:server": "npm run dev --workspace=@avicenna/server",
+    "dev:client": "npm run dev --workspace=@avicenna/client",
+    "build": "npm run build --workspace=@avicenna/server && npm run build --workspace=@avicenna/client",
+    "typecheck": "npm run typecheck --workspace=@avicenna/server && npm run typecheck --workspace=@avicenna/client"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.0"
+  }
+}
