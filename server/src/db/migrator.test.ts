@@ -273,8 +273,8 @@ describe("SQL migration runner, startup checks, and Cairo timestamps", () => {
     expect(copyRes.status).toBe(0);
 
     const distMigrationsDir = path.join(serverRoot, "dist", "db", "migrations");
-    const tempSql1 = path.join(distMigrationsDir, "001_built_test.sql");
-    const tempSql2 = path.join(distMigrationsDir, "002_pending_test.sql");
+    const tempSql1 = path.join(distMigrationsDir, "9998_built_test.sql");
+    const tempSql2 = path.join(distMigrationsDir, "9999_pending_test.sql");
 
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "avicenna-dist-migrate-"));
     tempDirs.push(tmpDir);
@@ -299,7 +299,7 @@ describe("SQL migration runner, startup checks, and Cairo timestamps", () => {
         encoding: "utf8",
       });
       expect(migrateRes.status, migrateRes.stderr).toBe(0);
-      expect(migrateRes.stdout).toContain("001_built_test.sql");
+      expect(migrateRes.stdout).toContain("9998_built_test.sql");
 
       const verifyDb = new Database(dbPath, { readonly: true });
       openDbs.push(verifyDb);

@@ -11,6 +11,9 @@ const cairoDateTimeFormatter = new Intl.DateTimeFormat("en-GB", {
   hourCycle: "h23",
 });
 
+const ISO_WITH_OFFSET_REGEX =
+  /^(\d{4})-(\d{2})-(\d{2})T([01]\d|2[0-3]):([0-5]\d):([0-5]\d)([+-])([01]\d|2[0-3]):([0-5]\d)$/;
+
 interface CairoParts {
   year: string;
   month: string;
@@ -44,11 +47,11 @@ function getCairoParts(date: Date): CairoParts {
 }
 
 /**
- * Formats a Date as `YYYY-MM-DD HH:mm:ss` in `Africa/Cairo` local time.
+ * Formats a Date as `YYYY-MM-DD` in `Africa/Cairo`.
  */
-export function formatCairoLocalDateTime(date: Date = new Date()): string {
-  const { year, month, day, hour, minute, second } = getCairoParts(date);
-  return `${year}-${month}-${day} ${hour}:${minute}:${second}`;
+export function formatCairoDate(date: Date = new Date()): string {
+  const { year, month, day } = getCairoParts(date);
+  return `${year}-${month}-${day}`;
 }
 
 /**
@@ -75,4 +78,53 @@ export function formatCairoIsoTimestamp(date: Date = new Date()): string {
   const offsetM = String(absMinutes % 60).padStart(2, "0");
 
   return `${year}-${month}-${day}T${hour}:${minute}:${second}${sign}${offsetH}:${offsetM}`;
+}
+
+/**
+ * Parses a strict ISO 8601 timestamp with explicit numeric offset (`YYYY-MM-DDTHH:mm:ss±HH:MM`)
+ * into UTC epoch milliseconds, rejecting invalid calendar dates such as `2026-02-30`.
+ */
+export function parseIsoTimestampInstantMs(timestamp: string): number {
+  const match = ISO_WITH_OFFSET_REGEX.exec(timestamp);
+  if (!match) {
+    throw new Error(`Invalid ISO 8601 timestamp with offset: "${timestamp}"`);
+  }
+
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = Number(match[6]);
+  const offsetSign = match[7] === "-" ? -1 : 1;
+  const offsetHours = Number(match[8]);
+  const offsetMinutes = Number(match[9]);
+
+  const localAsUtcMs = Date.UTC(year, month - 1, day, hour, minute, second);
+  const checkDate = new Date(localAsUtcMs);
+  if (
+    checkDate.getUTCFullYear() !== year ||
+    checkDate.getUTCMonth() !== month - 1 ||
+    checkDate.getUTCDate() !== day
+  ) {
+    throw new Error(`Invalid calendar date in timestamp: "${timestamp}"`);
+  }
+
+  const totalOffsetMs = offsetSign * (offsetHours * 60 + offsetMinutes) * 60_000;
+  return localAsUtcMs - totalOffsetMs;
+}
+
+/**
+ * Compares two ISO 8601 timestamps with offsets by exact instant (`-1`, `0`, or `1`).
+ */
+export function compareIsoTimestampsByInstant(a: string, b: string): number {
+  const msA = parseIsoTimestampInstantMs(a);
+  const msB = parseIsoTimestampInstantMs(b);
+  if (msA < msB) {
+    return -1;
+  }
+  if (msA > msB) {
+    return 1;
+  }
+  return 0;
 }
