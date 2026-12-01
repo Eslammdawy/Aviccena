@@ -36,7 +36,8 @@ Engineering rules and project conventions for **Avicenna Polyclinics** (POS & Ad
 - **Backend (`/server`)**: Node.js LTS, Express, TypeScript (ESM), `better-sqlite3` with raw SQL and plain `.sql` migrations in `server/src/db/migrations/` (no ORM).
   - Always open SQLite with `PRAGMA journal_mode = WAL;`, `PRAGMA foreign_keys = ON;`, `PRAGMA busy_timeout = 5000;`, and `PRAGMA recursive_triggers = ON;`.
   - Always use parameterized SQL queries (`?` or named bindings); never interpolate user input into SQL strings.
-  - Deployment topology is a single central server and single SQLite database serving all 3 branches over LAN/HTTPS; isolate branch-scoped records via `branch_id`.
+  - Deployment topology is a single central server and single SQLite database serving all 3 branches over LAN/HTTPS; branch-scoped records carry `branch_id`.
+  - Multi-branch access & server-side verification: Receptionists may work across multiple branches via `user_branches` (`users.branch_id` is their required default branch only) and may access only branches in their `user_branches` memberships; managers access all branches by role and need no memberships. The client may send the selected branch, and the server must verify branch authorization against the authenticated user's `role` and `user_branches` memberships on every request — including accessing or mutating a record by `id` or `reference`.
 - **Frontend (`/client`)**: React, Vite, TypeScript, Tailwind CSS v4 (`@tailwindcss/vite`).
   - Bilingual Arabic (RTL) + English (LTR) ready (English default initially).
   - Always use CSS/Tailwind logical properties (`ms-*`, `me-*`, `ps-*`, `pe-*`, `start-*`, `end-*`, `text-start`, `text-end`) instead of physical directional classes (`ml-*`, `mr-*`, `pl-*`, `pr-*`, `left-*`, `right-*`, `text-left`, `text-right`).

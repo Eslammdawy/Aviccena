@@ -1,6 +1,6 @@
 # Database Schema & Domain Rules
 
-This document describes the core SQLite schema and protection triggers introduced in `server/src/db/migrations/001_business_tables.sql` and `server/src/db/migrations/002_prevent_reservation_delete.sql`, along with its invariants, timestamp conventions, and the shared `calculateSplit` helper.
+This document describes the core SQLite schema, protection triggers, and multi-branch memberships introduced in `server/src/db/migrations/001_business_tables.sql`, `server/src/db/migrations/002_prevent_reservation_delete.sql`, and `server/src/db/migrations/003_user_branches.sql`, along with its invariants, timestamp conventions, and the shared `calculateSplit` helper.
 
 ## SQLite Connection Pragmas
 
@@ -27,7 +27,7 @@ All database access must go through `openDatabase()` in `server/src/db/connectio
 
 ## Tables Overview
 
-All 7 business tables use SQLite `STRICT` mode and `ON UPDATE RESTRICT ON DELETE RESTRICT` foreign keys.
+All 8 business tables use SQLite `STRICT` mode and `ON UPDATE RESTRICT ON DELETE RESTRICT` foreign keys.
 
 1. **`branches`** (`id`, `code`, `name`, `created_at`, `updated_at`)
    - `code` is unique ignoring letter case (`COLLATE NOCASE`).
@@ -35,8 +35,9 @@ All 7 business tables use SQLite `STRICT` mode and `ON UPDATE RESTRICT ON DELETE
    - `username` is unique ignoring letter case (`COLLATE NOCASE`).
    - `active` and `must_change_password` are `0 | 1` integers, both defaulting to `1`.
    - `password_changed_at` is nullable; when present, `unixepoch(password_changed_at) >= unixepoch(created_at)`.
-   - `role IN ('receptionist', 'manager')`. Receptionists must have `branch_id IS NOT NULL`.
-   - A manager's `branch_id` is nullable and represents only a home/default branch — it **never** limits access. Permissions come from `role`, so `branch_id IS NULL` alone must never grant cross-branch access.
+   - `role IN ('receptionist', 'manager')`. `users.branch_id` represents the **default branch only** and remains required (`NOT NULL`) for receptionists (`CHECK (role != 'receptionist' OR branch_id IS NOT NULL)`), while remaining nullable for managers.
+   - Receptionists may access **only** branches listed in `user_branches`. Managers access **all** branches by `role` and need no rows in `user_branches`.
+   - `003_user_branches.sql` backfills `(id, branch_id, created_at)` into `user_branches` for existing users with `branch_id IS NOT NULL`, and adds `users_after_insert_default_branch` and `users_after_update_default_branch` so any user created with a non-null `branch_id` or updated with a changed `branch_id` or `role` automatically has `(user_id, branch_id)` inserted into `user_branches` (`ON CONFLICT DO NOTHING`).
    - Reservation and transaction branch/doctor matching rules always validate against the record's own `branch_id`, even when created or voided by a manager.
 3. **`doctors`** (`id`, `branch_id`, `name`, `specialty`, `active`, `created_at`, `updated_at`)
    - Exposes `UNIQUE (id, branch_id)` so child tables enforce branch consistency via composite foreign keys.
@@ -72,6 +73,18 @@ All 7 business tables use SQLite `STRICT` mode and `ON UPDATE RESTRICT ON DELETE
 7. **`counters`** (`branch_id`, `entity`, `year`, `last_number`)
    - Composite `PRIMARY KEY (branch_id, entity, year)`, `entity IN ('reservation', 'transaction')`, `year` in `2000..9999`, `last_number >= 0`.
    - Triggers block deleting counters, modifying the composite primary key, or decreasing `last_number` (so references are never reused). Standard `INSERT ... ON CONFLICT DO UPDATE SET last_number = counters.last_number + 1` upserts work cleanly.
+8. **`user_branches`** (`user_id`, `branch_id`, `created_at`)
+   - `STRICT` table with composite `PRIMARY KEY (user_id, branch_id)`, foreign keys to `users(id)` and `branches(id)` (`ON UPDATE RESTRICT ON DELETE RESTRICT`), `idx_user_branches_branch_id` on `user_branches(branch_id)`, and canonical 25-character `Africa/Cairo` ISO 8601 `created_at` checks.
+   - `user_branches_before_delete` blocks removing a receptionist's default-branch membership (`users.role = 'receptionist' AND users.branch_id = OLD.branch_id`), including via `INSERT OR REPLACE` conflicts under `PRAGMA recursive_triggers = ON`.
+   - `user_branches_before_update` blocks moving a receptionist's default-branch membership, mutating the composite primary key `(user_id, branch_id)` (including via `UPDATE OR REPLACE`), or modifying `created_at`.
+
+## Multi-Branch Authorization & Role Transitions
+
+- **Selected branch & per-request verification**: A multi-branch client session may send the currently selected branch (initialized from `users.branch_id`), **but the server must verify branch authorization against the authenticated user's `role` and `user_branches` memberships on every request**:
+  - `manager`: permitted for any valid branch (`role`-based access; no `user_branches` rows required).
+  - `receptionist`: permitted **only** when `(user.id, branchId)` exists in `user_branches`.
+  - Direct record lookups and mutations by `id` or `reference` (`doctors`, `reservations`, `transactions`, etc.) must load the target record and authorize against the **record's own `branch_id`** (never trusting a client-supplied branch parameter alone).
+- **Demoting a manager to a receptionist (`manager` -> `receptionist`) & reviewing extra memberships**: When a manager is changed to a receptionist, `users.branch_id` must be non-null, its membership row in `user_branches` is ensured by `users_after_update_default_branch`, and the user's effective access narrows immediately to **exactly** their rows in `user_branches`. Because SQLite triggers intentionally preserve existing `user_branches` rows (which may remain from an earlier receptionist assignment or previous default branch), the user-management role-change workflow (admin API and UI) **must surface and review** all existing `user_branches` rows for that user during the `manager -> receptionist` transition — requiring the administrator to confirm the target default `branch_id` and explicitly retain or delete any extra `user_branches` memberships within the same transaction.
 
 ## Revenue Split Calculation (`calculateSplit`)
 
