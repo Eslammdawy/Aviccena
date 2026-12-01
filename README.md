@@ -47,13 +47,22 @@ Polyclinic POS and Admin Dashboard designed for ~20 concurrent users across 3 br
    npm run seed
    ```
    This inserts the 3 demo branches (`BR1` Downtown, `BR2` Westbay, `BR3` Southside) and 3 clearly fictional `(Demo)` doctors per branch inside one transaction. It is safe to rerun (missing rows only, never overwriting existing rows), creates no users, reservations, or transactions, and refuses to run when `NODE_ENV=production` or when migrations are pending.
-5. Start both development servers:
+5. Create an initial manager account (interactive terminal required):
+   ```bash
+   npm run create-manager
+   ```
+   Or from the built production output (`npm run build` first):
+   ```bash
+   npm run create-manager:prod
+   ```
+   Prompts interactively for `Username` and `Full name`, shows the normalized username before creating the account, generates a random temporary password printed **once** after commit, sets `must_change_password=1` and `branch_id=NULL`, and writes a `"user.created"` `audit_log` entry in the same transaction. It refuses to run if the database file does not exist, migrations are pending/inconsistent, input/output is not an interactive TTY, or the username already exists (existing users are never overwritten).
+6. Start both development servers:
    ```bash
    npm run dev
    ```
    - Backend API: `http://127.0.0.1:3001/api/health`
    - Frontend Vite app: `http://localhost:5173`
-6. Run the test suite:
+7. Run the test suite:
    ```bash
    npm test
    ```
@@ -66,6 +75,8 @@ Polyclinic POS and Admin Dashboard designed for ~20 concurrent users across 3 br
 - `npm run migrate` — Run pending `.sql` migrations via `tsx` (`server/src/db/migrations/`)
 - `npm run migrate:prod` — Run pending `.sql` migrations from the built output (`server/dist/db/migrate.js`)
 - `npm run seed` — Idempotently insert demo branches and `(Demo)` doctors (development/test only; refuses `NODE_ENV=production` and pending migrations)
+- `npm run create-manager` — Interactively create a manager account (`tsx src/cli/createManager.ts`) with a one-time temporary password and `must_change_password=1`
+- `npm run create-manager:prod` — Interactively create a manager account from the built output (`node dist/cli/createManager.js`)
 - `npm test` — Run the Vitest suite
 - `npm run typecheck` — Type-check both workspaces (`tsc --noEmit`)
 - `npm run build` — Build both `@avicenna/server` (including `.sql` migrations) and `@avicenna/client`

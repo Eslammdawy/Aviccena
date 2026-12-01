@@ -16,6 +16,8 @@
     "migrate": "npm run migrate --workspace=@avicenna/server",
     "migrate:prod": "npm run migrate:prod --workspace=@avicenna/server",
     "seed": "npm run seed --workspace=@avicenna/server",
+    "create-manager": "npm run create-manager --workspace=@avicenna/server",
+    "create-manager:prod": "npm run create-manager:prod --workspace=@avicenna/server",
     "test": "npm test --workspace=@avicenna/server",
     "typecheck": "npm run typecheck --workspace=@avicenna/server && npm run typecheck --workspace=@avicenna/client"
   },

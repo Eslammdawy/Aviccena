@@ -70,6 +70,7 @@ All 8 business tables use SQLite `STRICT` mode and `ON UPDATE RESTRICT ON DELETE
    - `entity_id` is nullable `TEXT` (holds numeric IDs, references, or composite keys).
    - `details` is nullable JSON (`details IS NULL OR json_valid(details) = 1`).
    - Strictly append-only (`BEFORE INSERT` blocks replacing existing `id`; `BEFORE UPDATE` and `BEFORE DELETE` raise `ABORT`).
+   - **Shared audit writer & conventions (`server/src/db/audit.ts`)**: All audit entries must go through `writeAuditLog()` inside the same transaction as the state change, using singular `entity` names (e.g. `"user"`), `"<entity>.<past_tense>"` actions (e.g. `"user.created"`), and strict per-action allow-listed `details` schemas. Never write passwords, hashes, tokens, full names, or patient data to `details`; for later updates, record changed field names rather than personal values.
 7. **`counters`** (`branch_id`, `entity`, `year`, `last_number`)
    - Composite `PRIMARY KEY (branch_id, entity, year)`, `entity IN ('reservation', 'transaction')`, `year` in `2000..9999`, `last_number >= 0`.
    - Triggers block deleting counters, modifying the composite primary key, or decreasing `last_number` (so references are never reused). Standard `INSERT ... ON CONFLICT DO UPDATE SET last_number = counters.last_number + 1` upserts work cleanly.

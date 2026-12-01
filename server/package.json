@@ -9,6 +9,8 @@
     "migrate": "tsx src/db/migrate.ts",
     "migrate:prod": "node dist/db/migrate.js",
     "seed": "tsx src/db/seed.ts",
+    "create-manager": "tsx src/cli/createManager.ts",
+    "create-manager:prod": "node dist/cli/createManager.js",
     "test": "vitest run",
     "typecheck": "tsc --noEmit"
   },
