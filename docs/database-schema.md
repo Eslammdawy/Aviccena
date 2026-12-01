@@ -1,6 +1,6 @@
 # Database Schema & Domain Rules
 
-This document describes the core SQLite schema introduced in `server/src/db/migrations/001_business_tables.sql`, along with its invariants, timestamp conventions, and the shared `calculateSplit` helper.
+This document describes the core SQLite schema and protection triggers introduced in `server/src/db/migrations/001_business_tables.sql` and `server/src/db/migrations/002_prevent_reservation_delete.sql`, along with its invariants, timestamp conventions, and the shared `calculateSplit` helper.
 
 ## SQLite Connection Pragmas
 
@@ -10,6 +10,8 @@ This document describes the core SQLite schema introduced in `server/src/db/migr
 - `PRAGMA foreign_keys = ON;`
 - `PRAGMA busy_timeout = 5000;`
 - `PRAGMA recursive_triggers = ON;` (ensures `INSERT OR REPLACE` / `UPDATE OR REPLACE` conflict deletions also fire `BEFORE DELETE` protection triggers)
+
+All database access must go through `openDatabase()` in `server/src/db/connection.ts`, and the SQLite database file must never be edited directly with external tools.
 
 ## Timestamp & Calendar Date Rules
 
@@ -45,6 +47,9 @@ All 7 business tables use SQLite `STRICT` mode and `ON UPDATE RESTRICT ON DELETE
    - Composite FK `(doctor_id, branch_id) REFERENCES doctors(id, branch_id)` enforces doctor/reservation branch alignment.
    - `UNIQUE (id, branch_id, doctor_id)` supports downstream transaction alignment.
    - Partial unique index `idx_reservations_unique_active_slot` on `(doctor_id, date, time) WHERE status != 'cancelled'` prevents double booking.
+   - `002_prevent_reservation_delete.sql` adds:
+     - `reservations_before_delete`: raises `ABORT` (`'Reservations cannot be deleted; cancel instead'`), blocking `DELETE` as well as conflict-driven `INSERT OR REPLACE` and `UPDATE OR REPLACE` removals via `PRAGMA recursive_triggers = ON`.
+     - `reservations_lock_identity_before_update`: makes `reservations.id` and `reservations.reference` immutable on `UPDATE` (comparing `reference` with `COLLATE BINARY` to reject case-only edits).
 5. **`transactions`** (`id`, `reference`, `idempotency_key`, `branch_id`, `reservation_id`, `doctor_id`, `business_date`, `amount`, `patient_source`, `clinic_rate_bp`, `platform_rate_bp`, `doctor_rate_bp`, `clinic_amount`, `platform_amount`, `doctor_amount`, `payment_method`, `created_by`, `created_at`, `voided_at`, `voided_by`, `void_reason`)
    - Multiple transactions per reservation are allowed (`reservation_id` is nullable and non-uniquely indexed).
    - `idempotency_key` (`TEXT NOT NULL UNIQUE`) prevents accidental duplicate submission retries on the same billing form.

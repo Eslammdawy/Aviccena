@@ -22,22 +22,41 @@ Polyclinic POS and Admin Dashboard designed for ~20 concurrent users across 3 br
 └── package.json     # Root npm workspaces configuration
 ```
 
-## Quick Start
+## Quick Start (Fresh Clone)
 
-1. Copy the environment template:
-   ```bash
-   cp .env.example .env
-   ```
-2. Install dependencies from the repository root:
+1. Install dependencies from the repository root:
    ```bash
    npm install
    ```
-3. Start both development servers:
+2. Configure environment variables by copying `.env.example` to `.env`:
+   - **Bash / macOS / Linux:**
+     ```bash
+     cp .env.example .env
+     ```
+   - **PowerShell (Windows):**
+     ```powershell
+     Copy-Item .env.example .env
+     ```
+   > **Production note:** `.env.example` sets `NODE_ENV=development` for local work. Any production deployment **must** set `NODE_ENV=production`.
+3. Apply database migrations:
+   ```bash
+   npm run migrate
+   ```
+4. Seed development demo data (development/test only):
+   ```bash
+   npm run seed
+   ```
+   This inserts the 3 demo branches (`BR1` Downtown, `BR2` Westbay, `BR3` Southside) and 3 clearly fictional `(Demo)` doctors per branch inside one transaction. It is safe to rerun (missing rows only, never overwriting existing rows), creates no users, reservations, or transactions, and refuses to run when `NODE_ENV=production` or when migrations are pending.
+5. Start both development servers:
    ```bash
    npm run dev
    ```
    - Backend API: `http://127.0.0.1:3001/api/health`
    - Frontend Vite app: `http://localhost:5173`
+6. Run the test suite:
+   ```bash
+   npm test
+   ```
 
 ## Available Scripts
 
@@ -46,13 +65,16 @@ Polyclinic POS and Admin Dashboard designed for ~20 concurrent users across 3 br
 - `npm run dev:client` — Run only `@avicenna/client`
 - `npm run migrate` — Run pending `.sql` migrations via `tsx` (`server/src/db/migrations/`)
 - `npm run migrate:prod` — Run pending `.sql` migrations from the built output (`server/dist/db/migrate.js`)
+- `npm run seed` — Idempotently insert demo branches and `(Demo)` doctors (development/test only; refuses `NODE_ENV=production` and pending migrations)
 - `npm test` — Run the Vitest suite
 - `npm run typecheck` — Type-check both workspaces (`tsc --noEmit`)
 - `npm run build` — Build both `@avicenna/server` (including `.sql` migrations) and `@avicenna/client`
 
-## Database Migrations
+## Database Migrations & Access Rules
 
 Migrations never run automatically on server startup. On startup, the server checks migration status read-only and exits with an error if migrations are pending or inconsistent.
+
+All application and script database connections **must** go through `openDatabase()` in `server/src/db/connection.ts` (which enforces `PRAGMA journal_mode = WAL;`, `PRAGMA foreign_keys = ON;`, `PRAGMA busy_timeout = 5000;`, and `PRAGMA recursive_triggers = ON;`). Never edit the SQLite database file directly with external tools, because database-level triggers (such as blocking `DELETE`, `INSERT OR REPLACE`, and `UPDATE OR REPLACE` on `reservations`) rely on `recursive_triggers = ON`.
 
 > **Important:** Always back up the production SQLite database before running migrations:
 >

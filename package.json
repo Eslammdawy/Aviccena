@@ -15,6 +15,7 @@
     "build": "npm run build --workspace=@avicenna/server && npm run build --workspace=@avicenna/client",
     "migrate": "npm run migrate --workspace=@avicenna/server",
     "migrate:prod": "npm run migrate:prod --workspace=@avicenna/server",
+    "seed": "npm run seed --workspace=@avicenna/server",
     "test": "npm test --workspace=@avicenna/server",
     "typecheck": "npm run typecheck --workspace=@avicenna/server && npm run typecheck --workspace=@avicenna/client"
   },
