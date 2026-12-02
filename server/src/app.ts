@@ -1,5 +1,5 @@
 import type Database from "better-sqlite3";
-import express, { type Express } from "express";
+import express, { type Express, type Router } from "express";
 import { createPasswordService, type PasswordService } from "./auth/password.js";
 import {
   AuthRateLimiter,
@@ -15,6 +15,7 @@ import {
 import { parseAllowedOrigins } from "./config/env.js";
 import type { writeAuditLog } from "./db/audit.js";
 import { verifyDatabase } from "./db/connection.js";
+import { createApiAuthMiddleware } from "./middleware/auth.js";
 import {
   createErrorHandler,
   notFoundHandler,
@@ -22,6 +23,7 @@ import {
 import { createOriginCheckMiddleware } from "./middleware/originCheck.js";
 import { requestLogger } from "./middleware/requestLogger.js";
 import { createAuthRouter } from "./routes/auth.js";
+import { createBranchesRouter } from "./routes/branches.js";
 
 const DEFAULT_SESSION_PRUNE_INTERVAL_MS = 60 * 60 * 1000;
 
@@ -41,6 +43,11 @@ export interface CreateAppOptions {
   sessionPruneIntervalMs?: number;
   pruneRetentionDays?: number;
   pruneBatchSize?: number;
+  /**
+   * Optional test-only hook for mounting extra `/api` routes inside the real
+   * middleware pipeline. Never pass or trigger based on environment variables.
+   */
+  extraApiRoutes?: (router: Router, deps: { db: Database.Database }) => void;
 }
 
 const appDisposers = new WeakMap<Express, () => void>();
@@ -102,10 +109,6 @@ export function createApp(
     }),
   );
 
-  // Enforce Origin check on state-changing /api requests before body parsing.
-  app.use("/api", createOriginCheckMiddleware(allowedOriginSet));
-  app.use(express.json({ limit: "100kb" }));
-
   const sessionConfig: SessionTimeoutConfig = {
     idleTimeoutMs:
       options.sessionConfig?.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS,
@@ -117,11 +120,35 @@ export function createApp(
   };
 
   const now = options.now ?? (() => new Date());
+
+  // Enforce Origin check and default-deny auth/must-change-password gates on /api before body parsing.
+  app.use("/api", createOriginCheckMiddleware(allowedOriginSet));
+  app.use(
+    "/api",
+    createApiAuthMiddleware({
+      db,
+      isProduction,
+      sessionConfig,
+      now,
+    }),
+  );
+  app.use(express.json({ limit: "100kb" }));
+
   const rateLimiter = new AuthRateLimiter({
     ...options.rateLimitConfig,
     now,
   });
   const passwordService = options.passwordService ?? createPasswordService();
+
+  app.get("/api/health", (_req, res) => {
+    const isConnected = verifyDatabase(db);
+    if (!isConnected) {
+      res.status(503).json({ status: "error", database: "disconnected" });
+      return;
+    }
+
+    res.status(200).json({ status: "ok", database: "connected" });
+  });
 
   app.use(
     "/api/auth",
@@ -139,15 +166,13 @@ export function createApp(
     }),
   );
 
-  app.get("/api/health", (_req, res) => {
-    const isConnected = verifyDatabase(db);
-    if (!isConnected) {
-      res.status(503).json({ status: "error", database: "disconnected" });
-      return;
-    }
+  app.use("/api/branches", createBranchesRouter());
 
-    res.status(200).json({ status: "ok", database: "connected" });
-  });
+  if (options.extraApiRoutes) {
+    const extraRouter = express.Router();
+    options.extraApiRoutes(extraRouter, { db });
+    app.use("/api", extraRouter);
+  }
 
   app.use(notFoundHandler);
   app.use(createErrorHandler({ logError: options.logError }));

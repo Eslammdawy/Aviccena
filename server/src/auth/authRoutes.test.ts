@@ -947,7 +947,13 @@ describe("auth routes, sessions, origin check, rate limits, cookies, and auditin
       method: "OPTIONS",
       headers: { origin: PROD_ORIGIN },
     });
-    expect(unmatchedOptionsRes.status).toBe(404);
+    expect(unmatchedOptionsRes.status).toBe(401);
+    await expect(unmatchedOptionsRes.json()).resolves.toEqual({
+      error: {
+        code: "UNAUTHENTICATED",
+        message: "Authentication required",
+      },
+    });
     expect(unmatchedOptionsRes.headers.get("access-control-allow-origin")).toBeNull();
     expect(unmatchedOptionsRes.headers.get("access-control-allow-methods")).toBeNull();
 

@@ -4,18 +4,46 @@ import { ScryptBusyError } from "../auth/password.js";
 import { formatCairoIsoTimestamp } from "../utils/time.js";
 import { stripQueryString } from "./requestLogger.js";
 
+export type AuthDenialErrorCode =
+  | "UNAUTHENTICATED"
+  | "PASSWORD_CHANGE_REQUIRED"
+  | "FORBIDDEN"
+  | "NOT_FOUND";
+
+export interface AppErrorOptions {
+  isAuthDenial?: boolean;
+}
+
 export class AppError extends Error {
   readonly statusCode: number;
   readonly code: string;
   readonly details?: unknown;
+  readonly isAuthDenial: boolean;
 
-  constructor(statusCode: number, code: string, message: string, details?: unknown) {
+  constructor(
+    statusCode: number,
+    code: string,
+    message: string,
+    details?: unknown,
+    options: AppErrorOptions = {},
+  ) {
     super(message);
     this.name = "AppError";
     this.statusCode = statusCode;
     this.code = code;
     this.details = details;
+    this.isAuthDenial = options.isAuthDenial === true;
   }
+}
+
+export function createAuthDenialError(
+  statusCode: 401 | 403 | 404,
+  code: AuthDenialErrorCode,
+  message: string,
+): AppError {
+  return new AppError(statusCode, code, message, undefined, {
+    isAuthDenial: true,
+  });
 }
 
 export interface ErrorHandlerOptions {
@@ -65,6 +93,9 @@ export function createErrorHandler(options: ErrorHandlerOptions = {}): ErrorRequ
     }
 
     if (err instanceof AppError) {
+      if (err.isAuthDenial) {
+        res.locals.authDenialCode = err.code;
+      }
       res.status(err.statusCode).json({
         error: {
           code: err.code,

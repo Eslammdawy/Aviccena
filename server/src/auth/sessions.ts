@@ -156,6 +156,46 @@ export function createSession(
   };
 }
 
+export function slideSessionIdleExpiry(
+  db: Database.Database,
+  session: AuthenticatedSession,
+  config: SessionTimeoutConfig,
+  now: () => Date = () => new Date(),
+): AuthenticatedSession {
+  const nowDate = now();
+  const nowMs = nowDate.getTime();
+  const throttleMs =
+    config.activityUpdateThrottleMs ?? DEFAULT_ACTIVITY_UPDATE_THROTTLE_MS;
+  const lastActivityMs = parseIsoTimestampInstantMs(session.lastActivityAt);
+
+  if (nowMs - lastActivityMs < throttleMs) {
+    return session;
+  }
+
+  const idleExpiresMs = parseIsoTimestampInstantMs(session.idleExpiresAt);
+  const absoluteExpiresMs = parseIsoTimestampInstantMs(session.absoluteExpiresAt);
+  const alignedNowMs = alignToWholeSecondMs(nowDate);
+  const nextLastActivityMs = Math.max(lastActivityMs, alignedNowMs);
+  const nextIdleExpiresMs = Math.max(
+    idleExpiresMs,
+    Math.min(nextLastActivityMs + config.idleTimeoutMs, absoluteExpiresMs),
+  );
+  const nextLastActivityAt = formatCairoIsoTimestamp(new Date(nextLastActivityMs));
+  const nextIdleExpiresAt = formatCairoIsoTimestamp(new Date(nextIdleExpiresMs));
+
+  db.prepare(
+    `UPDATE sessions
+     SET last_activity_at = ?, idle_expires_at = ?
+     WHERE id = ? AND revoked_at IS NULL`,
+  ).run(nextLastActivityAt, nextIdleExpiresAt, session.id);
+
+  return {
+    ...session,
+    lastActivityAt: nextLastActivityAt,
+    idleExpiresAt: nextIdleExpiresAt,
+  };
+}
+
 export function authenticateSession(
   db: Database.Database,
   rawToken: string,
@@ -220,49 +260,22 @@ export function authenticateSession(
     return { ok: false, reason: "inactive_user" };
   }
 
-  let lastActivityAt = row.last_activity_at;
-  let idleExpiresAt = row.idle_expires_at;
+  let session: AuthenticatedSession = {
+    id: row.session_id,
+    userId: row.user_id,
+    createdAt: row.created_at,
+    lastActivityAt: row.last_activity_at,
+    idleExpiresAt: row.idle_expires_at,
+    absoluteExpiresAt: row.absolute_expires_at,
+  };
 
   if (options.slideIdle) {
-    const throttleMs =
-      config.activityUpdateThrottleMs ?? DEFAULT_ACTIVITY_UPDATE_THROTTLE_MS;
-    const lastActivityMs = parseIsoTimestampInstantMs(row.last_activity_at);
-
-    if (nowMs - lastActivityMs >= throttleMs) {
-      const alignedNowMs = alignToWholeSecondMs(nowDate);
-      const nextLastActivityMs = Math.max(lastActivityMs, alignedNowMs);
-      const nextIdleExpiresMs = Math.max(
-        idleExpiresMs,
-        Math.min(nextLastActivityMs + config.idleTimeoutMs, absoluteExpiresMs),
-      );
-      const nextLastActivityAt = formatCairoIsoTimestamp(
-        new Date(nextLastActivityMs),
-      );
-      const nextIdleExpiresAt = formatCairoIsoTimestamp(
-        new Date(nextIdleExpiresMs),
-      );
-
-      db.prepare(
-        `UPDATE sessions
-         SET last_activity_at = ?, idle_expires_at = ?
-         WHERE id = ? AND revoked_at IS NULL`,
-      ).run(nextLastActivityAt, nextIdleExpiresAt, row.session_id);
-
-      lastActivityAt = nextLastActivityAt;
-      idleExpiresAt = nextIdleExpiresAt;
-    }
+    session = slideSessionIdleExpiry(db, session, config, () => nowDate);
   }
 
   return {
     ok: true,
-    session: {
-      id: row.session_id,
-      userId: row.user_id,
-      createdAt: row.created_at,
-      lastActivityAt,
-      idleExpiresAt,
-      absoluteExpiresAt: row.absolute_expires_at,
-    },
+    session,
     user: {
       id: row.user_id,
       username: row.username,
@@ -298,6 +311,7 @@ export function getAccessibleBranches(
 export function buildAuthenticatedUserResponse(
   db: Database.Database,
   user: AuthenticatedUser,
+  preloadedBranches?: readonly AuthBranchDto[],
 ): AuthenticatedUserResponse {
   return {
     id: user.id,
@@ -306,7 +320,9 @@ export function buildAuthenticatedUserResponse(
     role: user.role,
     defaultBranchId: user.defaultBranchId,
     mustChangePassword: user.mustChangePassword,
-    branches: getAccessibleBranches(db, user),
+    branches: preloadedBranches
+      ? [...preloadedBranches]
+      : getAccessibleBranches(db, user),
   };
 }
 

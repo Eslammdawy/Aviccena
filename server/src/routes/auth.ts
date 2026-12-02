@@ -410,6 +410,7 @@ export function createAuthRouter(deps: AuthRouterDeps): Router {
       const userResponse = buildAuthenticatedUserResponse(
         deps.db,
         req.auth.user,
+        req.auth.allowedBranches,
       );
       res.status(200).json({ user: userResponse });
     } catch (err) {

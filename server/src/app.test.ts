@@ -164,29 +164,48 @@ describe("createApp, request logging, and error handling", () => {
     expect(abortedLog).not.toContain("99999");
   });
 
-  it("returns structured 404 JSON without echoing query strings", async () => {
+  it("returns 401 for unauthenticated unknown /api paths and structured 404 JSON for non-/api paths without echoing query strings", async () => {
     const db = createTempDb();
     const app = createApp(db, { enableRequestLogging: false });
     const srv = await startTestServer(app);
     servers.push(srv);
 
-    const res = await fetch(`${srv.baseUrl}/api/does-not-exist?patient=Hidden`);
-    expect(res.status).toBe(404);
-    await expect(res.json()).resolves.toEqual({
+    const apiRes = await fetch(`${srv.baseUrl}/api/does-not-exist?patient=Hidden`);
+    expect(apiRes.status).toBe(401);
+    await expect(apiRes.json()).resolves.toEqual({
+      error: {
+        code: "UNAUTHENTICATED",
+        message: "Authentication required",
+      },
+    });
+
+    const nonApiRes = await fetch(`${srv.baseUrl}/does-not-exist?patient=Hidden`);
+    expect(nonApiRes.status).toBe(404);
+    await expect(nonApiRes.json()).resolves.toEqual({
       error: {
         code: "NOT_FOUND",
-        message: "Route not found: GET /api/does-not-exist",
+        message: "Route not found: GET /does-not-exist",
       },
     });
   });
 
-  it("returns structured 400 INVALID_JSON and 413 PAYLOAD_TOO_LARGE", async () => {
+  it("returns structured 400 INVALID_JSON and 413 PAYLOAD_TOO_LARGE on public JSON endpoints and 401 on protected POST", async () => {
     const db = createTempDb();
     const app = createApp(db, { enableRequestLogging: false });
     const srv = await startTestServer(app);
     servers.push(srv);
 
-    const badJsonRes = await fetch(`${srv.baseUrl}/api/health`, {
+    const protectedPostRes = await fetch(`${srv.baseUrl}/api/health`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        origin: "http://localhost:5173",
+      },
+      body: "{bad json",
+    });
+    expect(protectedPostRes.status).toBe(401);
+
+    const badJsonRes = await fetch(`${srv.baseUrl}/api/auth/login`, {
       method: "POST",
       headers: {
         "content-type": "application/json",
@@ -204,7 +223,7 @@ describe("createApp, request logging, and error handling", () => {
     });
 
     const oversizedBody = JSON.stringify({ data: "x".repeat(120 * 1024) });
-    const largeRes = await fetch(`${srv.baseUrl}/api/health`, {
+    const largeRes = await fetch(`${srv.baseUrl}/api/auth/login`, {
       method: "POST",
       headers: {
         "content-type": "application/json",

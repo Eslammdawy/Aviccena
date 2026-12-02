@@ -1,6 +1,14 @@
 import type { RequestHandler } from "express";
 import { formatCairoIsoTimestamp } from "../utils/time.js";
 
+declare global {
+  namespace Express {
+    interface Locals {
+      authDenialCode?: string;
+    }
+  }
+}
+
 export interface RequestLoggerOptions {
   enabled?: boolean;
   log?: (line: string) => void;
@@ -32,7 +40,17 @@ export function requestLogger(options: RequestLoggerOptions = {}): RequestHandle
       logged = true;
       const durationMs = Number(process.hrtime.bigint() - startNs) / 1_000_000;
       const timestamp = formatCairoIsoTimestamp();
-      log(`[${timestamp}] ${req.method} ${pathOnly} ${res.statusCode} ${durationMs.toFixed(1)}ms`);
+      const denialCode =
+        typeof res.locals.authDenialCode === "string"
+          ? res.locals.authDenialCode
+          : null;
+      const denialSuffix =
+        denialCode !== null
+          ? ` user=${req.auth ? String(req.auth.user.id) : "anonymous"} code=${denialCode}`
+          : "";
+      log(
+        `[${timestamp}] ${req.method} ${pathOnly} ${res.statusCode} ${durationMs.toFixed(1)}ms${denialSuffix}`,
+      );
     });
 
     res.on("close", () => {

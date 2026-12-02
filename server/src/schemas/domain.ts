@@ -80,3 +80,55 @@ export const paymentMethodSchema = z.enum([
   "bank_transfer",
 ]);
 export const counterEntitySchema = z.enum(["reservation", "transaction"]);
+
+const STRICT_POSITIVE_INT_STRING_REGEX = /^[1-9]\d*$/;
+const CONTROL_CHAR_REGEX = /\p{Cc}/u;
+
+/**
+ * Strict positive safe integer for JSON body fields (e.g. `branchId`).
+ * Rejects strings, booleans, floats, 0, negatives, and unsafe integers.
+ */
+export const branchIdNumberSchema = z
+  .number()
+  .int("branchId must be an integer")
+  .positive("branchId must be a positive integer")
+  .safe("branchId must be a safe integer");
+
+/**
+ * Strict positive safe integer parsed from URL/query string parameters.
+ * Rejects arrays (duplicate query params), spaces, leading zeros, decimals,
+ * exponents, hex, signs, and non-numeric strings.
+ */
+export const positiveIntParamSchema = z
+  .string()
+  .regex(
+    STRICT_POSITIVE_INT_STRING_REGEX,
+    "Identifier must be a positive integer without spaces, signs, or leading zeros",
+  )
+  .transform((value) => Number(value))
+  .refine(
+    (value) => Number.isSafeInteger(value) && value > 0,
+    "Identifier must be a positive safe integer",
+  );
+
+export const branchIdParamSchema = positiveIntParamSchema;
+export const recordIdParamSchema = positiveIntParamSchema;
+
+/**
+ * Strict non-empty trimmed reference string without control characters.
+ * Rejects arrays (duplicate query params), blank strings, and leading/trailing spaces.
+ */
+export const recordReferenceParamSchema = z
+  .string()
+  .refine(
+    (value) =>
+      value.length > 0 &&
+      value === value.trim() &&
+      !CONTROL_CHAR_REGEX.test(value),
+    "Reference must be a non-empty trimmed string without control characters",
+  );
+
+/**
+ * Strict empty query object for endpoints that accept no query parameters.
+ */
+export const emptyQuerySchema = z.object({}).strict();
