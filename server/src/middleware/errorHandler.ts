@@ -1,5 +1,6 @@
 import type { ErrorRequestHandler, RequestHandler } from "express";
 import { ZodError } from "zod";
+import { ScryptBusyError } from "../auth/password.js";
 import { formatCairoIsoTimestamp } from "../utils/time.js";
 import { stripQueryString } from "./requestLogger.js";
 
@@ -69,6 +70,17 @@ export function createErrorHandler(options: ErrorHandlerOptions = {}): ErrorRequ
           code: err.code,
           message: err.message,
           ...(err.details !== undefined ? { details: err.details } : {}),
+        },
+      });
+      return;
+    }
+
+    if (err instanceof ScryptBusyError) {
+      res.setHeader("Retry-After", "5");
+      res.status(503).json({
+        error: {
+          code: "SERVICE_UNAVAILABLE",
+          message: err.message,
         },
       });
       return;

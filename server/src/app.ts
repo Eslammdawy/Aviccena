@@ -1,17 +1,99 @@
 import type Database from "better-sqlite3";
 import express, { type Express } from "express";
+import { createPasswordService, type PasswordService } from "./auth/password.js";
+import {
+  AuthRateLimiter,
+  type AuthRateLimiterOptions,
+} from "./auth/rateLimiter.js";
+import {
+  DEFAULT_ABSOLUTE_TIMEOUT_MS,
+  DEFAULT_ACTIVITY_UPDATE_THROTTLE_MS,
+  DEFAULT_IDLE_TIMEOUT_MS,
+  pruneExpiredSessions,
+  type SessionTimeoutConfig,
+} from "./auth/sessions.js";
+import { parseAllowedOrigins } from "./config/env.js";
+import type { writeAuditLog } from "./db/audit.js";
 import { verifyDatabase } from "./db/connection.js";
-import { createErrorHandler, notFoundHandler } from "./middleware/errorHandler.js";
+import {
+  createErrorHandler,
+  notFoundHandler,
+} from "./middleware/errorHandler.js";
+import { createOriginCheckMiddleware } from "./middleware/originCheck.js";
 import { requestLogger } from "./middleware/requestLogger.js";
+import { createAuthRouter } from "./routes/auth.js";
+
+const DEFAULT_SESSION_PRUNE_INTERVAL_MS = 60 * 60 * 1000;
 
 export interface CreateAppOptions {
   enableRequestLogging?: boolean;
   logRequest?: (line: string) => void;
   logError?: (line: string) => void;
+  nodeEnv?: "development" | "test" | "production";
+  allowedOrigins?: readonly string[];
+  trustProxy?: number;
+  sessionConfig?: Partial<SessionTimeoutConfig>;
+  rateLimitConfig?: Omit<AuthRateLimiterOptions, "now">;
+  passwordService?: PasswordService;
+  now?: () => Date;
+  auditWriter?: typeof writeAuditLog;
+  onAuditError?: (err: unknown) => void;
+  sessionPruneIntervalMs?: number;
+  pruneRetentionDays?: number;
+  pruneBatchSize?: number;
 }
 
-export function createApp(db: Database.Database, options: CreateAppOptions = {}): Express {
+const appDisposers = new WeakMap<Express, () => void>();
+
+export function disposeApp(app: Express): void {
+  const dispose = appDisposers.get(app);
+  if (dispose) {
+    dispose();
+    appDisposers.delete(app);
+  }
+}
+
+function resolveNodeEnv(
+  explicit?: "development" | "test" | "production",
+): "development" | "test" | "production" {
+  if (explicit) {
+    return explicit;
+  }
+  if (process.env.NODE_ENV === "production") {
+    return "production";
+  }
+  if (process.env.NODE_ENV === "test") {
+    return "test";
+  }
+  return "development";
+}
+
+export function createApp(
+  db: Database.Database,
+  options: CreateAppOptions = {},
+): Express {
   const app = express();
+  const nodeEnv = resolveNodeEnv(options.nodeEnv);
+  const isProduction = nodeEnv === "production";
+
+  const resolvedOrigins =
+    options.allowedOrigins && options.allowedOrigins.length > 0
+      ? [...options.allowedOrigins]
+      : parseAllowedOrigins(undefined, { isProduction });
+
+  if (isProduction && (!options.allowedOrigins || options.allowedOrigins.length === 0)) {
+    throw new Error(
+      "Production createApp requires an explicit non-empty allowedOrigins allow-list",
+    );
+  }
+
+  const allowedOriginSet = new Set(resolvedOrigins);
+  const trustProxy = options.trustProxy ?? 0;
+  if (!Number.isInteger(trustProxy) || trustProxy < 0) {
+    throw new Error("trustProxy must be an integer >= 0");
+  }
+
+  app.set("trust proxy", trustProxy > 0 ? trustProxy : false);
 
   app.use(
     requestLogger({
@@ -19,7 +101,43 @@ export function createApp(db: Database.Database, options: CreateAppOptions = {})
       log: options.logRequest,
     }),
   );
+
+  // Enforce Origin check on state-changing /api requests before body parsing.
+  app.use("/api", createOriginCheckMiddleware(allowedOriginSet));
   app.use(express.json({ limit: "100kb" }));
+
+  const sessionConfig: SessionTimeoutConfig = {
+    idleTimeoutMs:
+      options.sessionConfig?.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS,
+    absoluteTimeoutMs:
+      options.sessionConfig?.absoluteTimeoutMs ?? DEFAULT_ABSOLUTE_TIMEOUT_MS,
+    activityUpdateThrottleMs:
+      options.sessionConfig?.activityUpdateThrottleMs ??
+      DEFAULT_ACTIVITY_UPDATE_THROTTLE_MS,
+  };
+
+  const now = options.now ?? (() => new Date());
+  const rateLimiter = new AuthRateLimiter({
+    ...options.rateLimitConfig,
+    now,
+  });
+  const passwordService = options.passwordService ?? createPasswordService();
+
+  app.use(
+    "/api/auth",
+    createAuthRouter({
+      db,
+      isProduction,
+      sessionConfig,
+      rateLimiter,
+      passwordService,
+      now,
+      auditWriter: options.auditWriter,
+      onAuditError: options.onAuditError,
+      pruneRetentionDays: options.pruneRetentionDays,
+      pruneBatchSize: options.pruneBatchSize,
+    }),
+  );
 
   app.get("/api/health", (_req, res) => {
     const isConnected = verifyDatabase(db);
@@ -33,6 +151,34 @@ export function createApp(db: Database.Database, options: CreateAppOptions = {})
 
   app.use(notFoundHandler);
   app.use(createErrorHandler({ logError: options.logError }));
+
+  const pruneIntervalMs =
+    options.sessionPruneIntervalMs ?? DEFAULT_SESSION_PRUNE_INTERVAL_MS;
+  let pruneTimer: NodeJS.Timeout | null = null;
+  if (pruneIntervalMs > 0) {
+    pruneTimer = setInterval(() => {
+      try {
+        if (db.open) {
+          pruneExpiredSessions(db, {
+            retentionDays: options.pruneRetentionDays,
+            batchSize: options.pruneBatchSize,
+            now,
+          });
+        }
+      } catch {
+        // Background pruning errors are non-fatal.
+      }
+    }, pruneIntervalMs);
+    pruneTimer.unref();
+  }
+
+  appDisposers.set(app, () => {
+    rateLimiter.dispose();
+    if (pruneTimer !== null) {
+      clearInterval(pruneTimer);
+      pruneTimer = null;
+    }
+  });
 
   return app;
 }

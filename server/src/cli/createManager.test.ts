@@ -241,7 +241,7 @@ describe("create-manager CLI and audit writer", () => {
           role: "manager",
           must_change_password: true,
           full_name: "Should Not Be Logged",
-        } as unknown as Parameters<typeof writeAuditLog>[1]["details"],
+        } as unknown as Parameters<typeof writeAuditLog<"user.created">>[1]["details"],
       }),
     ).toThrow(/Invalid audit details/);
   });

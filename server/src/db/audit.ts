@@ -11,17 +11,93 @@ const userCreatedDetailsSchema = z
   })
   .strict();
 
+const authLoginSucceededDetailsSchema = z
+  .object({
+    sessionId: z.number().int().positive(),
+    mustChangePassword: z.boolean(),
+  })
+  .strict();
+
+const authLoginFailedDetailsSchema = z
+  .object({
+    reason: z.enum(["unknown_user", "inactive", "wrong_password"]),
+  })
+  .strict();
+
+const authLoginBlockedDetailsSchema = z
+  .object({
+    bucket: z.enum(["ip_user", "ip", "username"]),
+  })
+  .strict();
+
+const authLoggedOutDetailsSchema = z
+  .object({
+    sessionId: z.number().int().positive(),
+  })
+  .strict();
+
+const userPasswordChangedDetailsSchema = z
+  .object({
+    revokedSessionCount: z.number().int().nonnegative(),
+    mustChangePasswordCleared: z.boolean(),
+  })
+  .strict();
+
+const authPasswordChangeFailedDetailsSchema = z
+  .object({
+    reason: z.enum([
+      "wrong_current_password",
+      "policy_rejected",
+      "reused_password",
+    ]),
+  })
+  .strict();
+
+const authPasswordChangeBlockedDetailsSchema = z
+  .object({
+    bucket: z.enum(["ip_user", "ip", "user"]),
+  })
+  .strict();
+
 const AUDIT_ACTION_SPECS = {
   "user.created": {
     entity: "user",
     detailsSchema: userCreatedDetailsSchema,
+  },
+  "auth.login_succeeded": {
+    entity: "auth",
+    detailsSchema: authLoginSucceededDetailsSchema,
+  },
+  "auth.login_failed": {
+    entity: "auth",
+    detailsSchema: authLoginFailedDetailsSchema,
+  },
+  "auth.login_blocked": {
+    entity: "auth",
+    detailsSchema: authLoginBlockedDetailsSchema,
+  },
+  "auth.logged_out": {
+    entity: "auth",
+    detailsSchema: authLoggedOutDetailsSchema,
+  },
+  "user.password_changed": {
+    entity: "user",
+    detailsSchema: userPasswordChangedDetailsSchema,
+  },
+  "auth.password_change_failed": {
+    entity: "auth",
+    detailsSchema: authPasswordChangeFailedDetailsSchema,
+  },
+  "auth.password_change_blocked": {
+    entity: "auth",
+    detailsSchema: authPasswordChangeBlockedDetailsSchema,
   },
 } as const;
 
 export type AuditAction = keyof typeof AUDIT_ACTION_SPECS;
 
 export type AuditDetailsByAction = {
-  "user.created": z.infer<typeof userCreatedDetailsSchema>;
+  [K in AuditAction]: z.infer<(typeof AUDIT_ACTION_SPECS)[K]["detailsSchema"]>;
 };
 
 export interface AuditEntry<A extends AuditAction = AuditAction> {
@@ -37,6 +113,11 @@ export interface WriteAuditLogOptions {
   now?: () => Date;
 }
 
+export interface TryWriteAuditLogOptions extends WriteAuditLogOptions {
+  onError?: (err: unknown) => void;
+  writer?: typeof writeAuditLog;
+}
+
 const entityIdSchema = z
   .string()
   .refine((val) => val.trim().length > 0 && val === val.trim(), {
@@ -48,7 +129,7 @@ const entityIdSchema = z
  * Shared append-only audit log writer.
  * Enforces singular entity names, `<entity>.<past_tense>` action names,
  * and strict allow-listed details schemas (never storing passwords, hashes,
- * tokens, full names, or patient PII).
+ * tokens, IP addresses, full names, or patient PII).
  * Callers should invoke this inside the same database transaction as the mutation.
  */
 export function writeAuditLog<A extends AuditAction>(
@@ -96,4 +177,25 @@ export function writeAuditLog<A extends AuditAction>(
     );
 
   return Number(info.lastInsertRowid);
+}
+
+/**
+ * Best-effort audit writer for failed or blocked auth attempts where an audit
+ * persistence error must never alter the HTTP response or leak details.
+ */
+export function tryWriteAuditLog<A extends AuditAction>(
+  db: Database.Database,
+  entry: AuditEntry<A>,
+  options: TryWriteAuditLogOptions = {},
+): number | null {
+  try {
+    const writer = options.writer ?? writeAuditLog;
+    return writer(db, entry, {
+      timestamp: options.timestamp,
+      now: options.now,
+    });
+  } catch (err) {
+    options.onError?.(err);
+    return null;
+  }
 }

@@ -95,6 +95,12 @@ All application and script database connections **must** go through `openDatabas
 >
 > (Or stop the server and copy `data/avicenna.sqlite` along with any `-wal`/`-shm` files to a safe backup location) before running `npm run migrate` or `npm run migrate:prod`.
 
+## Production Deployment & Security Notes
+
+- **HTTPS & Same-Origin Hosting**: Production **must** be served over HTTPS from a single origin for both the client and `/api` endpoints. Session cookies use `__Host-avicenna_session` with `HttpOnly`, `SameSite=Strict`, `Secure`, `Path=/`, and no `Domain` attribute.
+- **`CORS_ORIGIN` Allow-List (Not CORS Headers)**: `CORS_ORIGIN` configures the exact `scheme://host[:port]` allow-list checked against the `Origin` header on all state-changing `/api` requests (`POST`, `PUT`, `PATCH`, `DELETE`). The server never derives allowed origins from `Host`, never falls back to `Referer`, and emits **no** `Access-Control-*` CORS headers or custom `OPTIONS` preflight responses. Production refuses to start if `CORS_ORIGIN` is empty or contains `*`. Hosting the frontend on a separate origin from the API would require a deliberate change to CORS and cookie settings.
+- **`TRUST_PROXY` Hop Count**: `TRUST_PROXY` defaults to `0` (disabled — `X-Forwarded-For` is ignored). When running behind a TLS-terminating reverse proxy (e.g. Nginx/Caddy on the same host), set `TRUST_PROXY=1` (the exact number of trusted proxy hops) so Express resolves client IP addresses accurately for rate limiting and forwards HTTPS metadata cleanly for `Secure` cookies. Leaving `TRUST_PROXY=0` behind a proxy causes all users to share the proxy's IP rate-limit bucket, while setting `TRUST_PROXY` higher than the real proxy hop count allows clients to spoof `X-Forwarded-For` and bypass IP rate limits.
+
 ## Verifying the Initial Scaffold
 
 ```bash

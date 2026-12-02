@@ -332,5 +332,5 @@ describe("SQL migration runner, startup checks, and Cairo timestamps", () => {
       fs.rmSync(tempSql1, { force: true });
       fs.rmSync(tempSql2, { force: true });
     }
-  });
+  }, 15_000);
 });

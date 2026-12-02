@@ -188,7 +188,10 @@ describe("createApp, request logging, and error handling", () => {
 
     const badJsonRes = await fetch(`${srv.baseUrl}/api/health`, {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: {
+        "content-type": "application/json",
+        origin: "http://localhost:5173",
+      },
       body: "{bad json",
     });
 
@@ -203,7 +206,10 @@ describe("createApp, request logging, and error handling", () => {
     const oversizedBody = JSON.stringify({ data: "x".repeat(120 * 1024) });
     const largeRes = await fetch(`${srv.baseUrl}/api/health`, {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: {
+        "content-type": "application/json",
+        origin: "http://localhost:5173",
+      },
       body: oversizedBody,
     });
 

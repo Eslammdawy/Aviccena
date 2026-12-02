@@ -1,4 +1,4 @@
-import { createApp } from "./app.js";
+import { createApp, disposeApp } from "./app.js";
 import { env } from "./config/env.js";
 import { openDatabase } from "./db/connection.js";
 import { assertMigrationsUpToDate, resolveDefaultMigrationsDir } from "./db/migrator.js";
@@ -16,7 +16,21 @@ try {
   process.exit(1);
 }
 
-const app = createApp(db);
+const app = createApp(db, {
+  nodeEnv: env.NODE_ENV,
+  allowedOrigins: env.ALLOWED_ORIGINS,
+  trustProxy: env.TRUST_PROXY,
+  sessionConfig: {
+    idleTimeoutMs: env.SESSION_IDLE_TIMEOUT_MINUTES * 60 * 1000,
+    absoluteTimeoutMs: env.SESSION_ABSOLUTE_TIMEOUT_HOURS * 60 * 60 * 1000,
+  },
+  rateLimitConfig: {
+    windowMs: env.AUTH_RATE_LIMIT_WINDOW_MINUTES * 60 * 1000,
+    maxIpUserAttempts: env.AUTH_RATE_LIMIT_IP_USER_MAX,
+    maxIpAttempts: env.AUTH_RATE_LIMIT_IP_MAX,
+    maxUserAttempts: env.AUTH_RATE_LIMIT_USER_MAX,
+  },
+});
 
 const server = app.listen(env.PORT, env.HOST, () => {
   console.log(`Server listening on http://${env.HOST}:${env.PORT}`);
@@ -24,6 +38,7 @@ const server = app.listen(env.PORT, env.HOST, () => {
 
 function shutdown(signal: string): void {
   console.log(`Received ${signal}, shutting down...`);
+  disposeApp(app);
   server.close(() => {
     db.close();
     process.exit(0);
