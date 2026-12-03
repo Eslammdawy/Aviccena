@@ -46,6 +46,12 @@ function getCairoParts(date: Date): CairoParts {
   return { year, month, day, hour, minute, second };
 }
 
+export interface CairoInstant {
+  readonly isoTimestamp: string;
+  readonly date: string;
+  readonly year: number;
+}
+
 /**
  * Formats a Date as `YYYY-MM-DD` in `Africa/Cairo`.
  */
@@ -78,6 +84,26 @@ export function formatCairoIsoTimestamp(date: Date = new Date()): string {
   const offsetM = String(absMinutes % 60).padStart(2, "0");
 
   return `${year}-${month}-${day}T${hour}:${minute}:${second}${sign}${offsetH}:${offsetM}`;
+}
+
+/**
+ * Computes the Africa/Cairo ISO 8601 timestamp, calendar date, and year
+ * from a single Date instant.
+ */
+export function getCairoInstant(date: Date = new Date()): CairoInstant {
+  if (!(date instanceof Date) || Number.isNaN(date.getTime())) {
+    throw new Error("Invalid Date provided to getCairoInstant");
+  }
+
+  const isoTimestamp = formatCairoIsoTimestamp(date);
+  const dateStr = isoTimestamp.slice(0, 10);
+  const year = Number(isoTimestamp.slice(0, 4));
+
+  return {
+    isoTimestamp,
+    date: dateStr,
+    year,
+  };
 }
 
 /**

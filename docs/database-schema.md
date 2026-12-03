@@ -1,6 +1,6 @@
 # Database Schema & Domain Rules
 
-This document describes the core SQLite schema, protection triggers, multi-branch memberships, server-side sessions, user-management DB guards, and doctor DB guards introduced in `server/src/db/migrations/001_business_tables.sql`, `server/src/db/migrations/002_prevent_reservation_delete.sql`, `server/src/db/migrations/003_user_branches.sql`, `server/src/db/migrations/004_sessions.sql`, `server/src/db/migrations/005_user_management_guards.sql`, and `server/src/db/migrations/006_doctor_guards.sql`, along with its invariants, timestamp conventions, and the shared `calculateSplit` helper.
+This document describes the core SQLite schema, protection triggers, multi-branch memberships, server-side sessions, user-management DB guards, doctor DB guards, and branch-code guards introduced in `server/src/db/migrations/001_business_tables.sql`, `server/src/db/migrations/002_prevent_reservation_delete.sql`, `server/src/db/migrations/003_user_branches.sql`, `server/src/db/migrations/004_sessions.sql`, `server/src/db/migrations/005_user_management_guards.sql`, `server/src/db/migrations/006_doctor_guards.sql`, and `server/src/db/migrations/007_branch_code_guards.sql`, along with its invariants, timestamp conventions, reservation reference generation rules, and the shared `calculateSplit` helper.
 
 ## SQLite Connection Pragmas
 
@@ -31,6 +31,10 @@ All 9 tables use SQLite `STRICT` mode and `ON UPDATE RESTRICT ON DELETE RESTRICT
 
 1. **`branches`** (`id`, `code`, `name`, `created_at`, `updated_at`)
    - `code` is unique ignoring letter case (`COLLATE NOCASE`).
+   - `007_branch_code_guards.sql` adds:
+     - Pre-check that aborts migration with a clear error listing invalid branch `id`s (changing nothing) if any existing `branches.code` violates ASCII `^[A-Za-z0-9]{2,10}$`.
+     - `branches_validate_code_before_insert` and `branches_guard_code_before_update` enforcing ASCII `^[A-Za-z0-9]{2,10}$` (rejecting non-ASCII lookalikes, spaces, symbols, and lengths `< 2` or `> 10`).
+     - Immutability of `branches.code` (checked with `COLLATE BINARY`, so even case-only edits such as `br1` -> `BR1` are blocked) once any row in `reservations` or `transactions` references `OLD.id`. Renaming `branches.name` always remains allowed.
 2. **`users`** (`id`, `username`, `full_name`, `password_hash`, `role`, `branch_id`, `active`, `must_change_password`, `password_changed_at`, `created_at`, `updated_at`)
    - `username` is unique ignoring letter case (`COLLATE NOCASE`).
    - `active` and `must_change_password` are `0 | 1` integers, both defaulting to `1`.
@@ -53,6 +57,12 @@ All 9 tables use SQLite `STRICT` mode and `ON UPDATE RESTRICT ON DELETE RESTRICT
    - **Deactivation guard & Step 3.3 TODO**: `PATCH /api/doctors/:id` checks inside a `BEGIN IMMEDIATE` transaction and rejects `active: false` with `409 DOCTOR_HAS_UPCOMING_BOOKINGS` (returning only `{ upcomingBookingsCount }` and never patient/reservation details) if the doctor has any `status = 'booked'` reservation with `date >= today` in `Africa/Cairo` (past booked reservations, `completed`/`cancelled`/`no_show` reservations, and existing transactions never block deactivation). **TODO (Step 3.3)**: Reservation creation must verify `doctors.active = 1` inside its own `BEGIN IMMEDIATE` transaction and refuse inactive doctors with a clear error so a booking cannot race with deactivation.
 4. **`reservations`** (`id`, `reference`, `branch_id`, `doctor_id`, `patient_name`, `phone`, `date`, `time`, `room`, `status`, `created_by`, `created_at`, `updated_at`)
    - Surrogate `id` is internal; `reference` is the user-facing identifier (`COLLATE NOCASE UNIQUE`).
+   - **Reference generation & DB insert helpers (`server/src/db/transactions.ts`, `server/src/db/reservations.ts`)**:
+     - Format: `{CODE}-YYYY-NNNN` (e.g. `BR1-2026-0001`, `MAI-2026-0001`), where `CODE` is the branch's stored `branches.code` read inside the transaction and ASCII-uppercased (`^[A-Z0-9]{2,10}$`, never prepending `"BR"`). Numbers are zero-padded to 4 digits (`0001`–`9999`) and continue past `9999` (`10000`, `10001`, ...).
+     - `YYYY` is always the year of the **creation instant** in IANA `Africa/Cairo` (never `reservations.date`), derived from a single `getCairoInstant()` clock reading shared across `year`, counter key `(branch_id, 'reservation', year)`, `reference`, `created_at`, and `updated_at`.
+     - Both `generateReservationReference(db, { branchId, now? })` and `insertReservation(db, generatedRef, fields)` must run synchronously inside `runImmediateTransaction(db, fn)` (`BEGIN IMMEDIATE`, non-nested, non-async). On any error or constraint violation (including double-booking), the transaction rolls back the counter so failed inserts never leave gaps.
+     - `GeneratedReservationReference` is a branded, single-use, transaction- and branch-bound opaque object; `insertReservation` rejects fake, reused, cross-branch, or cross-transaction objects and rejects extra `reference`/`createdAt`/`updatedAt`/`status` fields.
+     - **Validation boundary**: `insertReservation` is a low-level DB helper that relies on SQLite constraints/triggers and does **not** validate patient names, phone numbers, or `doctors.active = 1`; Step 3.3 HTTP routes must validate those before calling it.
    - `room` is nullable (`NULL` or non-blank text).
    - `status IN ('booked', 'completed', 'cancelled', 'no_show')`.
    - Composite FK `(doctor_id, branch_id) REFERENCES doctors(id, branch_id)` enforces doctor/reservation branch alignment.
