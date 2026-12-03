@@ -1,15 +1,10 @@
 import { z } from "zod";
-import { countCodePoints, hasUnpairedSurrogate } from "./auth.js";
+import { countCodePoints } from "./auth.js";
 import { branchIdNumberSchema, branchIdParamSchema } from "./domain.js";
+import { normalizeText, validateTextHygiene } from "./textHygiene.js";
 
 export const MIN_DOCTOR_TEXT_CODE_POINTS = 2;
 export const MAX_DOCTOR_TEXT_CODE_POINTS = 100;
-
-const CONTROL_CHAR_REGEX = /\p{Cc}/u;
-const LINE_SEPARATOR_REGEX = /[\u2028\u2029]/;
-const BIDI_CONTROL_REGEX = /[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/;
-const ZERO_WIDTH_REGEX = /[\u200B-\u200D\u2060\uFEFF]/;
-const UNICODE_SPACE_RUN_REGEX = /\p{Zs}+/gu;
 
 const HAS_ARABIC_OR_LATIN_LETTER_REGEX =
   /(?=\p{L})(?:\p{Script=Latin}|\p{Script=Arabic})/u;
@@ -26,48 +21,15 @@ interface DoctorTextSchemaOptions {
   allowedPunctuationDescription: string;
 }
 
-function normalizeDoctorText(raw: string): string {
-  return raw.replace(UNICODE_SPACE_RUN_REGEX, " ").trim().normalize("NFC");
-}
-
 function createDoctorTextSchema(
   options: DoctorTextSchemaOptions,
 ): z.ZodType<string, z.ZodTypeDef, string> {
   return z
     .string()
     .superRefine((raw, ctx) => {
-      if (hasUnpairedSurrogate(raw)) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          message: `${options.label} contains invalid Unicode characters`,
-        });
-        return;
-      }
-
-      if (CONTROL_CHAR_REGEX.test(raw) || LINE_SEPARATOR_REGEX.test(raw)) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          message: `${options.label} cannot contain control characters, tabs, or line breaks`,
-        });
-        return;
-      }
-
-      if (BIDI_CONTROL_REGEX.test(raw)) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          message: `${options.label} cannot contain bidirectional control characters`,
-        });
-        return;
-      }
-
-      if (ZERO_WIDTH_REGEX.test(raw)) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          message: `${options.label} cannot contain zero-width characters`,
-        });
-      }
+      validateTextHygiene(raw, options.label, ctx);
     })
-    .transform((raw) => normalizeDoctorText(raw))
+    .transform((raw) => normalizeText(raw))
     .superRefine((normalized, ctx) => {
       const codePointLength = countCodePoints(normalized);
       if (

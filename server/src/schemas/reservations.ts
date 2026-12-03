@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { countCodePoints, hasUnpairedSurrogate } from "./auth.js";
+import { countCodePoints } from "./auth.js";
 import {
   branchIdNumberSchema,
   branchIdParamSchema,
@@ -8,6 +8,13 @@ import {
   reservationStatusSchema,
   time24hSchema,
 } from "./domain.js";
+import {
+  CONTROL_CHAR_REGEX,
+  hasUnpairedSurrogate,
+  LINE_SEPARATOR_REGEX,
+  normalizeText,
+  validateTextHygiene,
+} from "./textHygiene.js";
 
 export const MIN_PATIENT_NAME_CODE_POINTS = 2;
 export const MAX_PATIENT_NAME_CODE_POINTS = 100;
@@ -15,13 +22,8 @@ export const MIN_ROOM_CODE_POINTS = 1;
 export const MAX_ROOM_CODE_POINTS = 50;
 export const MAX_PHONE_RAW_LENGTH = 40;
 
-const CONTROL_CHAR_REGEX = /\p{Cc}/u;
-const LINE_SEPARATOR_REGEX = /[\u2028\u2029]/;
-const BIDI_CONTROL_REGEX = /[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/;
-const ZERO_WIDTH_REGEX = /[\u200B-\u200D\u2060\uFEFF]/;
 const PHONE_STRIP_INVISIBLE_REGEX =
   /[\u061C\u200B-\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF]/g;
-const UNICODE_SPACE_RUN_REGEX = /\p{Zs}+/gu;
 
 const HAS_ARABIC_OR_LATIN_LETTER_REGEX =
   /(?=\p{L})(?:\p{Script=Latin}|\p{Script=Arabic})/u;
@@ -56,50 +58,6 @@ function normalizeArabicDigits(value: string): string {
     }
   }
   return result;
-}
-
-function normalizeText(raw: string): string {
-  return raw.replace(UNICODE_SPACE_RUN_REGEX, " ").trim().normalize("NFC");
-}
-
-function validateStrictTextHygiene(
-  raw: string,
-  label: string,
-  ctx: z.RefinementCtx,
-): boolean {
-  if (hasUnpairedSurrogate(raw)) {
-    ctx.addIssue({
-      code: z.ZodIssueCode.custom,
-      message: `${label} contains invalid Unicode characters`,
-    });
-    return false;
-  }
-
-  if (CONTROL_CHAR_REGEX.test(raw) || LINE_SEPARATOR_REGEX.test(raw)) {
-    ctx.addIssue({
-      code: z.ZodIssueCode.custom,
-      message: `${label} cannot contain control characters, tabs, or line breaks`,
-    });
-    return false;
-  }
-
-  if (BIDI_CONTROL_REGEX.test(raw)) {
-    ctx.addIssue({
-      code: z.ZodIssueCode.custom,
-      message: `${label} cannot contain bidirectional control characters`,
-    });
-    return false;
-  }
-
-  if (ZERO_WIDTH_REGEX.test(raw)) {
-    ctx.addIssue({
-      code: z.ZodIssueCode.custom,
-      message: `${label} cannot contain zero-width characters`,
-    });
-    return false;
-  }
-
-  return true;
 }
 
 function isValidEgyptianLocalNumber(digits: string): boolean {
@@ -191,7 +149,7 @@ export function normalizePhone(raw: string): string | null {
 export const patientNameSchema = z
   .string()
   .superRefine((raw, ctx) => {
-    validateStrictTextHygiene(raw, "Patient name", ctx);
+    validateTextHygiene(raw, "Patient name", ctx);
   })
   .transform((raw) => normalizeText(raw))
   .superRefine((normalized, ctx) => {
@@ -258,7 +216,7 @@ export const reservationRoomSchema = z
     if (raw === null) {
       return;
     }
-    validateStrictTextHygiene(raw, "Room", ctx);
+    validateTextHygiene(raw, "Room", ctx);
   })
   .transform((raw) => {
     if (raw === null) {
