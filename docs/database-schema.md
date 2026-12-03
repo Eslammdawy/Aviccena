@@ -1,6 +1,6 @@
 # Database Schema & Domain Rules
 
-This document describes the core SQLite schema, protection triggers, multi-branch memberships, and server-side sessions introduced in `server/src/db/migrations/001_business_tables.sql`, `server/src/db/migrations/002_prevent_reservation_delete.sql`, `server/src/db/migrations/003_user_branches.sql`, and `server/src/db/migrations/004_sessions.sql`, along with its invariants, timestamp conventions, and the shared `calculateSplit` helper.
+This document describes the core SQLite schema, protection triggers, multi-branch memberships, server-side sessions, and user-management DB guards introduced in `server/src/db/migrations/001_business_tables.sql`, `server/src/db/migrations/002_prevent_reservation_delete.sql`, `server/src/db/migrations/003_user_branches.sql`, `server/src/db/migrations/004_sessions.sql`, and `server/src/db/migrations/005_user_management_guards.sql`, along with its invariants, timestamp conventions, and the shared `calculateSplit` helper.
 
 ## SQLite Connection Pragmas
 
@@ -38,6 +38,9 @@ All 9 tables use SQLite `STRICT` mode and `ON UPDATE RESTRICT ON DELETE RESTRICT
    - `role IN ('receptionist', 'manager')`. `users.branch_id` represents the **default branch only** and remains required (`NOT NULL`) for receptionists (`CHECK (role != 'receptionist' OR branch_id IS NOT NULL)`), while remaining nullable for managers.
    - Receptionists may access **only** branches listed in `user_branches`. Managers access **all** branches by `role` and need no rows in `user_branches`.
    - `003_user_branches.sql` backfills `(id, branch_id, created_at)` into `user_branches` for existing users with `branch_id IS NOT NULL`, and adds `users_after_insert_default_branch` and `users_after_update_default_branch` so any user created with a non-null `branch_id` or updated with a changed `branch_id` or `role` automatically has `(user_id, branch_id)` inserted into `user_branches` (`ON CONFLICT DO NOTHING`).
+   - `005_user_management_guards.sql` adds:
+     - `users_before_delete`: raises `ABORT` (`'Users cannot be deleted; deactivate instead'`), blocking `DELETE` as well as conflict-driven `INSERT OR REPLACE` and `UPDATE OR REPLACE` removals via `PRAGMA recursive_triggers = ON`.
+     - `users_prevent_last_active_manager_before_update`: raises `ABORT` (`'Cannot remove the last active manager'`) when an active manager's `role` changes away from `'manager'` or `active` changes away from `1` and no other active manager (`role = 'manager' AND active = 1`) exists.
    - Reservation and transaction branch/doctor matching rules always validate against the record's own `branch_id`, even when created or voided by a manager.
 3. **`doctors`** (`id`, `branch_id`, `name`, `specialty`, `active`, `created_at`, `updated_at`)
    - Exposes `UNIQUE (id, branch_id)` so child tables enforce branch consistency via composite foreign keys.
@@ -72,7 +75,13 @@ All 9 tables use SQLite `STRICT` mode and `ON UPDATE RESTRICT ON DELETE RESTRICT
    - Strictly append-only (`BEFORE INSERT` blocks replacing existing `id`; `BEFORE UPDATE` and `BEFORE DELETE` raise `ABORT`).
    - **Shared audit writer & conventions (`server/src/db/audit.ts`)**: All audit entries must go through `writeAuditLog()` (or `tryWriteAuditLog()` for non-fatal failure/block logging) inside the same transaction as any state change, using singular `entity` names (`"user"`, `"auth"`), `"<entity>.<past_tense>"` actions, and strict per-action allow-listed `details` schemas. Never write passwords, hashes, tokens, IP addresses, usernames (outside `user.created`), full names, or patient data to `details`. Authorization denials (`401 UNAUTHENTICATED`, `403 PASSWORD_CHANGE_REQUIRED`, `403 FORBIDDEN`, and cross-branch `404 NOT_FOUND`) never write to `audit_log` or update `sessions`; they are recorded in server request logs with `user=<id|anonymous> code=<ERROR_CODE>` (if repeated-denial alerting is added later, it must use in-memory counters or server logs, never the append-only `audit_log` table).
    - **Allow-listed audit actions & `details` keys**:
-     - `"user.created"` (`entity: "user"`, `entity_id`: user ID, `user_id`: actor or `NULL`): `{ source: "cli:create-manager" | "api", username, role, must_change_password }`.
+     - `"user.created"` (`entity: "user"`, `entity_id`: user ID, `user_id`: actor or `NULL`): `{ source: "cli:create-manager" | "api", username, role, must_change_password, defaultBranchId?, branchIds? }`.
+     - `"user.updated"` (`entity: "user"`, `entity_id`: user ID, `user_id`: actor): `{ changedFields: ("fullName" | "defaultBranchId")[], defaultBranchId?, revokedSessionCount }`.
+     - `"user.role_changed"` (`entity: "user"`, `entity_id`: user ID, `user_id`: actor): `{ previousRole, newRole, defaultBranchId, confirmMembershipReview?, revokedSessionCount }`.
+     - `"user.branches_changed"` (`entity: "user"`, `entity_id`: user ID, `user_id`: actor): `{ defaultBranchId, addedBranchIds, removedBranchIds, revokedSessionCount }`.
+     - `"user.password_reset"` (`entity: "user"`, `entity_id`: user ID, `user_id`: actor): `{ revokedSessionCount, mustChangePasswordSet: true }`.
+     - `"user.deactivated"` (`entity: "user"`, `entity_id`: user ID, `user_id`: actor): `{ revokedSessionCount }`.
+     - `"user.reactivated"` (`entity: "user"`, `entity_id`: user ID, `user_id`: actor): `{ revokedSessionCount, mustChangePasswordSet: true }`.
      - `"auth.login_succeeded"` (`entity: "auth"`, `entity_id`: session ID, `user_id`: user ID): `{ sessionId, mustChangePassword }` (written in the same transaction as session creation).
      - `"auth.login_failed"` (`entity: "auth"`, `entity_id`: user ID or `NULL`, `user_id`: user ID if account exists else `NULL`): `{ reason: "unknown_user" | "inactive" | "wrong_password" }`.
      - `"auth.login_blocked"` (`entity: "auth"`, `entity_id: NULL`, `user_id: NULL`): `{ bucket: "ip_user" | "ip" | "username" }` (recorded once per bucket key per rate-limit window).
@@ -91,7 +100,7 @@ All 9 tables use SQLite `STRICT` mode and `ON UPDATE RESTRICT ON DELETE RESTRICT
    - `STRICT` table storing server-side authentication sessions introduced in `004_sessions.sql`.
    - `token_hash` is a unique 64-character lowercase SHA-256 hex digest of a 32-byte random token; raw session tokens are never stored.
    - `user_id` references `users(id)` with `ON UPDATE RESTRICT ON DELETE RESTRICT`.
-   - `revoked_reason` is constrained to `'logout'`, `'password_changed'`, `'password_change_rotated'`, `'user_deactivated'`, or `'password_reset'`, paired with `revoked_at` (`NULL` together or both non-`NULL`).
+   - `revoked_reason` is constrained to `'logout'`, `'password_changed'`, `'password_change_rotated'`, `'user_deactivated'`, `'password_reset'`, `'role_changed'`, or `'access_changed'` (expanded in `005_user_management_guards.sql`), paired with `revoked_at` (`NULL` together or both non-`NULL`).
    - `sessions_before_update` enforces immutability of `id`, `user_id`, `token_hash`, `created_at`, and `absolute_expires_at`, prevents updating/reactivating any row where `OLD.revoked_at IS NOT NULL`, and prevents `last_activity_at` or `idle_expires_at` from moving backwards.
    - **Lifecycle & pruning**: Sliding idle expiry (default 30 minutes) is capped at `absolute_expires_at` (default 12 hours), updated at most once per minute on authenticated requests **except** `GET /api/auth/me` (which checks expiry by exact instant without extending idle expiry). Sessions expired or revoked more than 30 days ago are pruned in bounded batches (100 rows) opportunistically (post-logout/password-change and via background timer) and never in the login path.
 

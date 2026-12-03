@@ -139,7 +139,7 @@ describe("003_user_branches migration and multi-branch triggers", () => {
       /FOREIGN KEY constraint failed/i,
     );
     expect(() => db.prepare("DELETE FROM users WHERE id = ?").run(recId)).toThrow(
-      /FOREIGN KEY constraint failed/i,
+      /Users cannot be deleted; deactivate instead/i,
     );
 
     // created_at is immutable
@@ -399,6 +399,12 @@ describe("003_user_branches migration and multi-branch triggers", () => {
 
   it("handles manager/receptionist role transitions and manager membership freedom", () => {
     const { db, br1, br2 } = setupMigratedDb();
+
+    // Seed a keep-alive active manager so demoting test managers never violates last-active-manager protection
+    db.prepare(
+      `INSERT INTO users (username, full_name, password_hash, role, branch_id, created_at, updated_at)
+       VALUES ('mgr_keepalive', 'Keepalive Manager', 'hash', 'manager', NULL, ?, ?)`,
+    ).run(T0, T0);
 
     // 1. Branchless manager has no memberships; demoting without branch_id fails; demoting with branch_id inserts membership
     const branchlessMgrId = Number(

@@ -8,6 +8,55 @@ const userCreatedDetailsSchema = z
     username: z.string().trim().min(1),
     role: z.enum(["manager", "receptionist"]),
     must_change_password: z.boolean(),
+    defaultBranchId: z.number().int().positive().nullable().optional(),
+    branchIds: z.array(z.number().int().positive()).optional(),
+  })
+  .strict();
+
+const userUpdatedDetailsSchema = z
+  .object({
+    changedFields: z.array(z.enum(["fullName", "defaultBranchId"])).min(1),
+    defaultBranchId: z.number().int().positive().nullable().optional(),
+    revokedSessionCount: z.number().int().nonnegative(),
+  })
+  .strict();
+
+const userRoleChangedDetailsSchema = z
+  .object({
+    previousRole: z.enum(["manager", "receptionist"]),
+    newRole: z.enum(["manager", "receptionist"]),
+    defaultBranchId: z.number().int().positive().nullable(),
+    confirmMembershipReview: z.literal(true).optional(),
+    revokedSessionCount: z.number().int().nonnegative(),
+  })
+  .strict();
+
+const userBranchesChangedDetailsSchema = z
+  .object({
+    defaultBranchId: z.number().int().positive().nullable(),
+    addedBranchIds: z.array(z.number().int().positive()),
+    removedBranchIds: z.array(z.number().int().positive()),
+    revokedSessionCount: z.number().int().nonnegative(),
+  })
+  .strict();
+
+const userPasswordResetDetailsSchema = z
+  .object({
+    revokedSessionCount: z.number().int().nonnegative(),
+    mustChangePasswordSet: z.literal(true),
+  })
+  .strict();
+
+const userDeactivatedDetailsSchema = z
+  .object({
+    revokedSessionCount: z.number().int().nonnegative(),
+  })
+  .strict();
+
+const userReactivatedDetailsSchema = z
+  .object({
+    revokedSessionCount: z.number().int().nonnegative(),
+    mustChangePasswordSet: z.literal(true),
   })
   .strict();
 
@@ -63,6 +112,30 @@ const AUDIT_ACTION_SPECS = {
   "user.created": {
     entity: "user",
     detailsSchema: userCreatedDetailsSchema,
+  },
+  "user.updated": {
+    entity: "user",
+    detailsSchema: userUpdatedDetailsSchema,
+  },
+  "user.role_changed": {
+    entity: "user",
+    detailsSchema: userRoleChangedDetailsSchema,
+  },
+  "user.branches_changed": {
+    entity: "user",
+    detailsSchema: userBranchesChangedDetailsSchema,
+  },
+  "user.password_reset": {
+    entity: "user",
+    detailsSchema: userPasswordResetDetailsSchema,
+  },
+  "user.deactivated": {
+    entity: "user",
+    detailsSchema: userDeactivatedDetailsSchema,
+  },
+  "user.reactivated": {
+    entity: "user",
+    detailsSchema: userReactivatedDetailsSchema,
   },
   "auth.login_succeeded": {
     entity: "auth",

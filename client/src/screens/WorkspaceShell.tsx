@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import { Link, Outlet } from "react-router-dom";
+import { Link, Outlet, useMatch } from "react-router-dom";
 import { useAuth } from "../auth/AuthContext";
 import { useBranch } from "../branch/BranchContext";
 import { ApiHealthBadge } from "../components/ApiHealthBadge";
@@ -65,10 +65,14 @@ export function WorkspaceShell({ children }: { children?: ReactNode }) {
   } = useBranch();
 
   const [isLoggingOut, setIsLoggingOut] = useState(false);
+  const usersRouteMatch = useMatch("/users");
 
   if (!user) {
     return null;
   }
+
+  const isManager = user.role === "manager";
+  const isBranchExemptRoute = usersRouteMatch !== null && isManager;
 
   const handleLogout = async (): Promise<void> => {
     if (isLoggingOut) {
@@ -108,6 +112,23 @@ export function WorkspaceShell({ children }: { children?: ReactNode }) {
           </div>
 
           <div className="flex flex-wrap items-center gap-3">
+            {isManager ? (
+              <nav aria-label={messages.app.name} className="flex items-center gap-2">
+                <Link
+                  to="/"
+                  className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  {messages.shell.workspaceNavLink}
+                </Link>
+                <Link
+                  to="/users"
+                  className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  {messages.shell.usersNavLink}
+                </Link>
+              </nav>
+            ) : null}
+
             <div className="flex items-center gap-2 text-sm text-slate-700">
               <span className="text-xs text-slate-500">
                 {messages.shell.signedInAs}
@@ -193,7 +214,9 @@ export function WorkspaceShell({ children }: { children?: ReactNode }) {
           </div>
         ) : null}
 
-        {branchesLoadError ? (
+        {isBranchExemptRoute ? (
+          children ?? <Outlet />
+        ) : branchesLoadError ? (
           <div
             role="alert"
             className="flex items-center justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-900 text-start"

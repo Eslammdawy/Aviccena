@@ -114,6 +114,58 @@ describe("RTL readiness, mixed Arabic/English display, and static client safety 
     expect(screen.getByLabelText(messages.branchSelector.label)).toBeInTheDocument();
   });
 
+  it("renders UsersScreen cleanly in dir='rtl'", async () => {
+    applyDocumentLocale("ar");
+    expect(document.documentElement.dir).toBe("rtl");
+
+    const b1 = makeBranch(1, "BR1", "الفرع الرئيسي Downtown");
+    const manager = makeUser({
+      id: 1,
+      role: "manager",
+      username: "mgr1",
+      fullName: "د. سارة Ahmed",
+      defaultBranchId: null,
+      branches: [b1],
+    });
+    installFetchMock(async (call) => {
+      if (call.url === "/api/auth/me") {
+        return jsonResponse(200, { user: manager });
+      }
+      if (call.url === "/api/branches") {
+        return jsonResponse(200, { branches: [b1], defaultBranchId: null });
+      }
+      if (call.url === "/api/users") {
+        return jsonResponse(200, {
+          users: [
+            {
+              id: 1,
+              username: "mgr1",
+              fullName: "د. سارة Ahmed",
+              role: "manager",
+              defaultBranchId: null,
+              active: true,
+              mustChangePassword: false,
+              branches: [],
+              createdAt: "2026-12-01T10:00:00+02:00",
+              updatedAt: "2026-12-01T10:00:00+02:00",
+            },
+          ],
+        });
+      }
+      return jsonResponse(200, { status: "ok", database: "connected" });
+    });
+
+    render(
+      <MemoryRouter initialEntries={["/users"]}>
+        <AppShell />
+      </MemoryRouter>,
+    );
+
+    expect(
+      await screen.findByRole("heading", { name: messages.users.pageTitle }),
+    ).toBeInTheDocument();
+  });
+
   it("contains zero forbidden physical-direction Tailwind classes, test imports, or browser storage calls in production client code", () => {
     const prodFiles = collectProductionSourceFiles(CLIENT_SRC_DIR);
     expect(prodFiles.length).toBeGreaterThan(5);

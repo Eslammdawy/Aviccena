@@ -26,6 +26,30 @@ const VALIDATION_MESSAGE_MAP: Readonly<Record<string, string>> = {
     "Password cannot match your username.",
   "Password is too common; please choose a less predictable password":
     "Password is too common. Please choose a less predictable password.",
+  "Username must be 3-50 ASCII characters, start with a letter or digit, and contain only letters, digits, \".\", \"_\", or \"-\"":
+    "Username must be 3–50 ASCII characters, start with a letter or digit, and use only letters, digits, ., _, or -.",
+  "Full name contains invalid Unicode characters":
+    "Full name contains invalid characters.",
+  "Full name cannot contain control characters or line breaks":
+    "Full name cannot contain control characters or line breaks.",
+  "Full name cannot contain bidirectional control characters":
+    "Full name cannot contain directional control characters.",
+  "Full name must be between 2 and 100 characters":
+    "Full name must be between 2 and 100 characters.",
+  "Full name may contain only Arabic or English letters, spaces, apostrophes, hyphens, and dots":
+    "Full name may contain only Arabic or English letters, spaces, apostrophes, hyphens, and dots.",
+  "Full name must include at least one letter":
+    "Full name must include at least one letter.",
+  "Receptionists require a default branch":
+    "Receptionists require a default branch.",
+  "Receptionists require at least one branch membership":
+    "Receptionists require at least one branch membership.",
+  "Default branch must be included in branch memberships":
+    "Default branch must be included in branch memberships.",
+  "Default branch cannot be removed from branch memberships":
+    "Default branch cannot be removed from branch memberships.",
+  "Managers cannot have branch memberships assigned":
+    "Managers cannot have branch memberships assigned.",
 };
 
 export const messages = {
@@ -93,6 +117,8 @@ export const messages = {
   shell: {
     activeBranchLabel: "Active branch",
     signedInAs: "Signed in as",
+    workspaceNavLink: "Workspace",
+    usersNavLink: "Users",
     changePasswordLink: "Change password",
     logoutButton: "Log out",
     loggingOut: "Logging out...",
@@ -107,6 +133,117 @@ export const messages = {
     noBranchesMessage: "No branches assigned. Please contact a manager.",
     loadingBranches: "Loading allowed branches...",
     branchesLoadError: "Unable to load branches.",
+  },
+  users: {
+    pageTitle: "User Management",
+    pageSubtitle:
+      "Create accounts, manage roles and branch access, reset temporary passwords, and deactivate or reactivate users.",
+    createButton: "Create user",
+    loadingUsers: "Loading users...",
+    loadError: "Unable to load users.",
+    emptyState: "No users match the current search or filters.",
+    searchLabel: "Search users",
+    searchPlaceholder: "Search by name or username",
+    roleFilterLabel: "Role",
+    statusFilterLabel: "Status",
+    filterAll: "All",
+    statusActive: "Active",
+    statusInactive: "Inactive",
+    mustChangePasswordBadge: "Must change password",
+    noDefaultBranch: "None (all branches)",
+    youBadge: "You",
+    columns: {
+      fullName: "Full name",
+      username: "Username",
+      role: "Role",
+      defaultBranch: "Default branch",
+      branches: "Assigned branches",
+      status: "Status",
+      actions: "Actions",
+    },
+    actions: {
+      edit: "Edit",
+      resetPassword: "Reset password",
+      deactivate: "Deactivate",
+      reactivate: "Reactivate",
+    },
+    hints: {
+      selfAction: "Another manager must perform this action.",
+      selfRoleLocked: "Another manager must change your role.",
+      selfPasswordHint: "Use Change Password to update your own password.",
+      inactiveReset: "Reactivate this user before resetting their password.",
+      lastManager: "At least one active manager account is required.",
+    },
+    notices: {
+      userCreated: "User created. Share the one-time temporary password securely.",
+      userUpdated: "User details updated.",
+      passwordReset: "Temporary password generated and active sessions signed out.",
+      userDeactivated: "User deactivated and active sessions signed out.",
+      userReactivated: "User reactivated with a new temporary password.",
+    },
+    createModal: {
+      title: "Create user",
+      submit: "Create user",
+      submitting: "Creating...",
+    },
+    editModal: {
+      title: "Edit user",
+      loadingDetails: "Loading user access details...",
+      submit: "Save changes",
+      submitting: "Saving...",
+      usernameReadonlyHint: "Usernames cannot be changed.",
+      demotionReviewTitle: "Membership review required",
+      demotionReviewDescription:
+        "Changing this manager to a receptionist narrows their access strictly to the checked branches below.",
+      preservedBranchesLabel: "Previously preserved branch memberships:",
+      noPreservedBranches: "No previously preserved branch memberships.",
+      confirmReviewLabel:
+        "I have reviewed the preserved memberships and confirmed the final branch access and default branch.",
+      confirmReviewRequiredError:
+        "Please confirm the membership review before saving.",
+    },
+    confirmModal: {
+      deactivateTitle: "Deactivate user",
+      deactivateMessage:
+        "Deactivating this user immediately signs them out of all active sessions and prevents sign-in until reactivated.",
+      deactivateSubmit: "Deactivate user",
+      deactivateSubmitting: "Deactivating...",
+      reactivateTitle: "Reactivate user",
+      reactivateMessage:
+        "Reactivating this user generates a new one-time temporary password and requires a password change on next sign-in.",
+      reactivateSubmit: "Reactivate user",
+      reactivateSubmitting: "Reactivating...",
+    },
+    tempPasswordModal: {
+      title: "One-time temporary password",
+      description:
+        "This temporary password is shown only once and must be changed on the user's next sign-in.",
+      usernameLabel: "Username",
+      passwordLabel: "Temporary password",
+      copyButton: "Copy password",
+      copiedStatus: "Copied to clipboard",
+      copyFailedStatus: "Copy failed. Please select and copy the password manually.",
+      acknowledgeButton: "I have saved it",
+    },
+    fields: {
+      username: "Username",
+      fullName: "Full name",
+      role: "Role",
+      defaultBranch: "Default branch",
+      noneBranchOption: "None",
+      selectBranchPlaceholder: "Select a branch",
+      branchMemberships: "Branch memberships",
+      defaultBranchTag: "Default",
+    },
+    validation: {
+      usernameRequired: "Username is required.",
+      fullNameRequired: "Full name is required.",
+      defaultBranchRequired: "Select a default branch for this receptionist.",
+      branchMembershipsRequired:
+        "Select at least one branch membership for this receptionist.",
+      defaultBranchMustBeMember:
+        "The default branch must be included in branch memberships.",
+    },
   },
   branchSelector: {
     label: "Branch",
@@ -125,6 +262,19 @@ export const messages = {
     rateLimitedWithRetry: (seconds: number) =>
       `Too many attempts. Please try again in ${seconds} seconds.`,
     FORBIDDEN: "You do not have permission to perform this action.",
+    SELF_ACTION_NOT_ALLOWED:
+      "Another manager must perform this action. Use Change Password to update your own password.",
+    LAST_MANAGER_REQUIRED: "At least one active manager account is required.",
+    STALE_REVIEW:
+      "This user's role or branch memberships changed while you were reviewing. Please review the updated memberships and try again.",
+    MEMBERSHIP_REVIEW_REQUIRED:
+      "Please review and confirm branch memberships before changing a manager to a receptionist.",
+    USER_INACTIVE:
+      "Cannot reset the password of an inactive user. Reactivate the user first.",
+    ALREADY_INACTIVE:
+      "This user is already inactive. The list has been refreshed.",
+    ALREADY_ACTIVE: "This user is already active. The list has been refreshed.",
+    USERNAME_TAKEN: "A user with this username already exists.",
     NOT_FOUND: "The requested item or branch was not found.",
     SERVICE_UNAVAILABLE:
       "Authentication service is temporarily busy. Please try again.",
@@ -162,6 +312,22 @@ export function mapApiErrorToMessage(error: ApiErrorInfo): string {
         : messages.errors.RATE_LIMITED;
     case "FORBIDDEN":
       return messages.errors.FORBIDDEN;
+    case "SELF_ACTION_NOT_ALLOWED":
+      return messages.errors.SELF_ACTION_NOT_ALLOWED;
+    case "LAST_MANAGER_REQUIRED":
+      return messages.errors.LAST_MANAGER_REQUIRED;
+    case "STALE_REVIEW":
+      return messages.errors.STALE_REVIEW;
+    case "MEMBERSHIP_REVIEW_REQUIRED":
+      return messages.errors.MEMBERSHIP_REVIEW_REQUIRED;
+    case "USER_INACTIVE":
+      return messages.errors.USER_INACTIVE;
+    case "ALREADY_INACTIVE":
+      return messages.errors.ALREADY_INACTIVE;
+    case "ALREADY_ACTIVE":
+      return messages.errors.ALREADY_ACTIVE;
+    case "USERNAME_TAKEN":
+      return messages.errors.USERNAME_TAKEN;
     case "NOT_FOUND":
       return messages.errors.NOT_FOUND;
     case "SERVICE_UNAVAILABLE":

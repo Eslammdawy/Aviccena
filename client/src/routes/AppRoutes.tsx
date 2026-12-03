@@ -5,6 +5,7 @@ import { BranchProvider } from "../branch/BranchContext";
 import { messages } from "../i18n/messages";
 import { ChangePasswordScreen } from "../screens/ChangePasswordScreen";
 import { LoginScreen } from "../screens/LoginScreen";
+import { UsersScreen } from "../screens/UsersScreen";
 import { WorkspaceHome, WorkspaceShell } from "../screens/WorkspaceShell";
 
 function SessionLoadingScreen({
@@ -100,6 +101,31 @@ function ProtectedWorkspaceRoute() {
   return <WorkspaceShell />;
 }
 
+function ManagerOnlyRoute({ children }: { children: ReactNode }) {
+  const { status, user } = useAuth();
+  const location = useLocation();
+
+  if (status !== "authenticated" || !user) {
+    return (
+      <Navigate
+        to="/login"
+        state={{ from: location.pathname }}
+        replace
+      />
+    );
+  }
+
+  if (user.mustChangePassword) {
+    return <Navigate to="/change-password" replace />;
+  }
+
+  if (user.role !== "manager") {
+    return <Navigate to="/" replace />;
+  }
+
+  return <>{children}</>;
+}
+
 function CatchAllRoute() {
   const { status, user } = useAuth();
 
@@ -138,6 +164,14 @@ export function AppRoutes({ workspaceHome }: AppRoutesProps) {
       <Route path="/change-password" element={<ChangePasswordRoute />} />
       <Route path="/" element={<ProtectedWorkspaceRoute />}>
         <Route index element={workspaceHome ?? <WorkspaceHome />} />
+        <Route
+          path="users"
+          element={
+            <ManagerOnlyRoute>
+              <UsersScreen />
+            </ManagerOnlyRoute>
+          }
+        />
       </Route>
       <Route path="*" element={<CatchAllRoute />} />
     </Routes>

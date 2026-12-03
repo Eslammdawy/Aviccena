@@ -37,3 +37,56 @@ export interface StructuredErrorPayload {
     details?: unknown;
   };
 }
+
+export interface ManagedUser {
+  id: number;
+  username: string;
+  fullName: string;
+  role: UserRole;
+  defaultBranchId: number | null;
+  active: boolean;
+  mustChangePassword: boolean;
+  branches: AuthBranch[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface UserReviewState {
+  preservedBranches: AuthBranch[];
+  reviewVersion: string;
+}
+
+export interface UsersListResponse {
+  users: ManagedUser[];
+}
+
+export interface UserDetailResponse {
+  user: ManagedUser;
+  review: UserReviewState;
+}
+
+export interface UserMutationResponse {
+  user: ManagedUser;
+}
+
+export interface UserWithTempPasswordResponse {
+  user: ManagedUser;
+  temporaryPassword: string;
+}
+
+export interface CreateUserPayload {
+  username: string;
+  fullName: string;
+  role: UserRole;
+  defaultBranchId?: number | null;
+  branchIds?: number[];
+}
+
+export interface UpdateUserPayload {
+  fullName?: string;
+  role?: UserRole;
+  defaultBranchId?: number | null;
+  branchIds?: number[];
+  confirmMembershipReview?: boolean;
+  reviewVersion?: string;
+}

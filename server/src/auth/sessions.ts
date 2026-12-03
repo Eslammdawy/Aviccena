@@ -16,7 +16,9 @@ export type SessionRevokeReason =
   | "password_changed"
   | "password_change_rotated"
   | "user_deactivated"
-  | "password_reset";
+  | "password_reset"
+  | "role_changed"
+  | "access_changed";
 
 export type UserRole = "receptionist" | "manager";
 
@@ -358,6 +360,23 @@ export function revokeOtherUserSessions(
        WHERE user_id = ? AND id != ? AND revoked_at IS NULL`,
     )
     .run(revokedAt, reason, userId, excludeSessionId);
+  return info.changes;
+}
+
+export function revokeAllUserSessions(
+  db: Database.Database,
+  userId: number,
+  reason: SessionRevokeReason,
+  now: () => Date = () => new Date(),
+): number {
+  const revokedAt = formatCairoIsoTimestamp(now());
+  const info = db
+    .prepare(
+      `UPDATE sessions
+       SET revoked_at = ?, revoked_reason = ?
+       WHERE user_id = ? AND revoked_at IS NULL`,
+    )
+    .run(revokedAt, reason, userId);
   return info.changes;
 }
 
