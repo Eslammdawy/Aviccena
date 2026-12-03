@@ -463,4 +463,252 @@ describe("Auth flow, route guards, login, change-password, and logout", () => {
     ).not.toBeInTheDocument();
     expect(setItemLocalSpy).not.toHaveBeenCalled();
   });
+
+  it("starts every password field hidden and resets visibility on failed attempt, on submit, and when leaving the screen", async () => {
+    const user = userEvent.setup();
+    let signedInUser: ReturnType<typeof makeUser> | null = null;
+    let failNextLogin = true;
+    let failNextPasswordChange = true;
+
+    installFetchMock(async (call) => {
+      if (call.url === "/api/auth/me") {
+        if (!signedInUser) {
+          return jsonResponse(401, {
+            error: { code: "UNAUTHENTICATED", message: "Auth required" },
+          });
+        }
+        return jsonResponse(200, { user: signedInUser });
+      }
+      if (call.url === "/api/auth/login") {
+        if (failNextLogin) {
+          failNextLogin = false;
+          return jsonResponse(401, {
+            error: {
+              code: "INVALID_CREDENTIALS",
+              message: "Invalid username or password",
+            },
+          });
+        }
+        signedInUser = makeUser({ mustChangePassword: false });
+        return jsonResponse(200, { user: signedInUser });
+      }
+      if (call.url === "/api/auth/logout") {
+        signedInUser = null;
+        return jsonResponse(200, { ok: true });
+      }
+      if (call.url === "/api/branches") {
+        return jsonResponse(200, {
+          branches: signedInUser?.branches ?? [],
+          defaultBranchId: signedInUser?.defaultBranchId ?? null,
+        });
+      }
+      if (call.url === "/api/auth/change-password") {
+        if (failNextPasswordChange) {
+          failNextPasswordChange = false;
+          return jsonResponse(400, {
+            error: {
+              code: "INVALID_CURRENT_PASSWORD",
+              message: "Current password is incorrect",
+            },
+          });
+        }
+        return jsonResponse(200, { user: signedInUser });
+      }
+      return jsonResponse(200, { status: "ok", database: "connected" });
+    });
+
+    renderAppAt(["/login"]);
+
+    // 1. Login screen starts hidden
+    const loginPasswordInput = (await screen.findByLabelText(
+      messages.login.passwordLabel,
+    )) as HTMLInputElement;
+    const loginToggle = screen.getByRole("button", {
+      name: messages.passwordInput.showPassword,
+    });
+    expect(loginPasswordInput.type).toBe("password");
+    expect(loginToggle).toHaveAttribute("aria-pressed", "false");
+
+    // 2. Login screen resets visibility to hidden after a failed attempt
+    await user.click(loginToggle);
+    expect(loginPasswordInput.type).toBe("text");
+    expect(loginToggle).toHaveAttribute("aria-pressed", "true");
+
+    await user.type(
+      screen.getByLabelText(messages.login.usernameLabel),
+      "rec1",
+    );
+    await user.type(loginPasswordInput, "WrongPass-123");
+    await user.click(
+      screen.getByRole("button", { name: messages.login.submit }),
+    );
+
+    expect(
+      await screen.findByText(messages.errors.INVALID_CREDENTIALS),
+    ).toBeInTheDocument();
+    expect(loginPasswordInput.value).toBe("");
+    expect(loginPasswordInput.type).toBe("password");
+    expect(loginToggle).toHaveAttribute("aria-pressed", "false");
+
+    // 3. Login screen resets visibility when leaving the screen after successful submit (and logout returns to hidden)
+    await user.click(loginToggle);
+    expect(loginPasswordInput.type).toBe("text");
+    await user.type(loginPasswordInput, "ValidPass-1234");
+    await user.click(
+      screen.getByRole("button", { name: messages.login.submit }),
+    );
+
+    expect(
+      await screen.findByTestId("test-patient-consumer"),
+    ).toBeInTheDocument();
+
+    await user.click(
+      screen.getByRole("button", { name: messages.shell.logoutButton }),
+    );
+    const freshLoginPassword = (await screen.findByLabelText(
+      messages.login.passwordLabel,
+    )) as HTMLInputElement;
+    const freshLoginToggle = screen.getByRole("button", {
+      name: messages.passwordInput.showPassword,
+    });
+    expect(freshLoginPassword.value).toBe("");
+    expect(freshLoginPassword.type).toBe("password");
+    expect(freshLoginToggle).toHaveAttribute("aria-pressed", "false");
+
+    // Sign back in and open voluntary /change-password
+    await user.type(
+      screen.getByLabelText(messages.login.usernameLabel),
+      "rec1",
+    );
+    await user.type(freshLoginPassword, "ValidPass-1234");
+    await user.click(
+      screen.getByRole("button", { name: messages.login.submit }),
+    );
+    await user.click(
+      await screen.findByRole("link", {
+        name: messages.shell.changePasswordLink,
+      }),
+    );
+
+    // 4. All 3 ChangePasswordScreen fields start hidden
+    const getChangeInputsAndToggles = () => {
+      const currentInput = screen.getByLabelText(
+        messages.changePassword.currentPasswordLabel,
+      ) as HTMLInputElement;
+      const newInput = screen.getByLabelText(
+        messages.changePassword.newPasswordLabel,
+      ) as HTMLInputElement;
+      const confirmInput = screen.getByLabelText(
+        messages.changePassword.confirmPasswordLabel,
+      ) as HTMLInputElement;
+      return { currentInput, newInput, confirmInput };
+    };
+
+    const assertAllChangeFieldsHidden = () => {
+      const { currentInput, newInput, confirmInput } =
+        getChangeInputsAndToggles();
+      expect(currentInput.type).toBe("password");
+      expect(newInput.type).toBe("password");
+      expect(confirmInput.type).toBe("password");
+      expect(currentInput.value).toBe("");
+      expect(newInput.value).toBe("");
+      expect(confirmInput.value).toBe("");
+      const showButtons = screen.getAllByRole("button", {
+        name: messages.passwordInput.showPassword,
+      });
+      expect(showButtons).toHaveLength(3);
+      for (const btn of showButtons) {
+        expect(btn).toHaveAttribute("aria-pressed", "false");
+      }
+    };
+
+    await screen.findByRole("heading", {
+      name: messages.changePassword.voluntaryTitle,
+    });
+    assertAllChangeFieldsHidden();
+
+    // 5. Failed change-password attempt resets all 3 fields to hidden
+    for (const btn of screen.getAllByRole("button", {
+      name: messages.passwordInput.showPassword,
+    })) {
+      await user.click(btn);
+    }
+    {
+      const { currentInput, newInput, confirmInput } =
+        getChangeInputsAndToggles();
+      expect(currentInput.type).toBe("text");
+      expect(newInput.type).toBe("text");
+      expect(confirmInput.type).toBe("text");
+      await user.type(currentInput, "WrongOldPass-123");
+      await user.type(newInput, "NewStrongPass-123");
+      await user.type(confirmInput, "NewStrongPass-123");
+    }
+    await user.click(
+      screen.getByRole("button", { name: messages.changePassword.submit }),
+    );
+    expect(
+      await screen.findByText(messages.errors.INVALID_CURRENT_PASSWORD),
+    ).toBeInTheDocument();
+    assertAllChangeFieldsHidden();
+
+    // 6. Leaving ChangePasswordScreen via Cancel resets all 3 fields to hidden upon return
+    for (const btn of screen.getAllByRole("button", {
+      name: messages.passwordInput.showPassword,
+    })) {
+      await user.click(btn);
+    }
+    {
+      const { currentInput, newInput, confirmInput } =
+        getChangeInputsAndToggles();
+      expect(currentInput.type).toBe("text");
+      expect(newInput.type).toBe("text");
+      expect(confirmInput.type).toBe("text");
+      await user.type(currentInput, "DraftCurrentPass");
+      await user.type(newInput, "DraftNewPass-123");
+      await user.type(confirmInput, "DraftNewPass-123");
+    }
+    await user.click(screen.getByRole("link", { name: messages.app.cancel }));
+    expect(
+      await screen.findByTestId("test-patient-consumer"),
+    ).toBeInTheDocument();
+
+    await user.click(
+      screen.getByRole("link", { name: messages.shell.changePasswordLink }),
+    );
+    await screen.findByRole("heading", {
+      name: messages.changePassword.voluntaryTitle,
+    });
+    assertAllChangeFieldsHidden();
+
+    // 7. Successful change-password submit resets all 3 fields to hidden
+    for (const btn of screen.getAllByRole("button", {
+      name: messages.passwordInput.showPassword,
+    })) {
+      await user.click(btn);
+    }
+    {
+      const { currentInput, newInput, confirmInput } =
+        getChangeInputsAndToggles();
+      expect(currentInput.type).toBe("text");
+      expect(newInput.type).toBe("text");
+      expect(confirmInput.type).toBe("text");
+      await user.type(currentInput, "ValidPass-1234");
+      await user.type(newInput, "UpdatedStrongPass-1");
+      await user.type(confirmInput, "UpdatedStrongPass-1");
+    }
+    await user.click(
+      screen.getByRole("button", { name: messages.changePassword.submit }),
+    );
+    expect(
+      await screen.findByText(messages.notices.passwordChanged),
+    ).toBeInTheDocument();
+
+    await user.click(
+      screen.getByRole("link", { name: messages.shell.changePasswordLink }),
+    );
+    await screen.findByRole("heading", {
+      name: messages.changePassword.voluntaryTitle,
+    });
+    assertAllChangeFieldsHidden();
+  });
 });
