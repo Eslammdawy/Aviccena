@@ -178,6 +178,12 @@ const transactionCreatedDetailsSchema = z
   })
   .strict();
 
+const transactionVoidedDetailsSchema = z
+  .object({
+    branchId: branchIdNumberSchema,
+  })
+  .strict();
+
 const AUDIT_ACTION_SPECS = {
   "user.created": {
     entity: "user",
@@ -262,6 +268,10 @@ const AUDIT_ACTION_SPECS = {
   "transaction.created": {
     entity: "transaction",
     detailsSchema: transactionCreatedDetailsSchema,
+  },
+  "transaction.voided": {
+    entity: "transaction",
+    detailsSchema: transactionVoidedDetailsSchema,
   },
 } as const;
 

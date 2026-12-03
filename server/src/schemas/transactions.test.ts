@@ -2,7 +2,12 @@ import { describe, expect, it } from "vitest";
 import {
   createTransactionRequestSchema,
   idempotencyKeySchema,
+  MAX_VOID_REASON_CODE_POINTS,
+  MIN_VOID_REASON_CODE_POINTS,
   serializeTransaction,
+  serializeVoidedTransaction,
+  voidReasonSchema,
+  voidTransactionRequestSchema,
 } from "./transactions.js";
 
 describe("transaction schemas and serializer", () => {
@@ -251,5 +256,178 @@ describe("transaction schemas and serializer", () => {
     expect(linkedDto.reservationId).toBe(42);
     expect(linkedDto.reservationStatus).toBe("booked");
     expect(linkedDto.reservationDate).toBe("2026-12-05");
+  });
+
+  it("validates voidReasonSchema boundaries, normalization, digit runs, and hygiene rules without echoing input", () => {
+    expect(MIN_VOID_REASON_CODE_POINTS).toBe(5);
+    expect(MAX_VOID_REASON_CODE_POINTS).toBe(200);
+
+    // Exact boundaries: 4 (fail), 5 (pass), 200 (pass), 201 (fail), including astral emoji code points
+    expect(voidReasonSchema.safeParse("abcd").success).toBe(false);
+    expect(voidReasonSchema.parse("abcde")).toBe("abcde");
+    expect(voidReasonSchema.parse("a".repeat(200))).toBe("a".repeat(200));
+    expect(voidReasonSchema.safeParse("a".repeat(201)).success).toBe(false);
+
+    // Astral emoji counts as 1 Unicode code point (not 2 UTF-16 code units)
+    const fourCodePointsWithEmoji = "abc😀";
+    expect(fourCodePointsWithEmoji.length).toBe(5);
+    expect(voidReasonSchema.safeParse(fourCodePointsWithEmoji).success).toBe(false);
+    const fiveCodePointsWithEmoji = "abcd😀";
+    expect(fiveCodePointsWithEmoji.length).toBe(6);
+    expect(voidReasonSchema.parse(fiveCodePointsWithEmoji)).toBe("abcd😀");
+    expect(voidReasonSchema.parse(`${"a".repeat(199)}😀`)).toBe(
+      `${"a".repeat(199)}😀`,
+    );
+    expect(voidReasonSchema.safeParse(`${"a".repeat(200)}😀`).success).toBe(false);
+
+    // Arabic and English reasons with digits, punctuation, and emoji
+    expect(
+      voidReasonSchema.parse("Wrong amount – charged 350 instead of 250"),
+    ).toBe("Wrong amount – charged 350 instead of 250");
+    expect(
+      voidReasonSchema.parse("خطأ في المبلغ — تم تسجيل ٣٥٠ بدلاً من ٢٥٠"),
+    ).toBe("خطأ في المبلغ — تم تسجيل ٣٥٠ بدلاً من ٢٥٠");
+    expect(voidReasonSchema.parse("Duplicate bill 🔁")).toBe("Duplicate bill 🔁");
+
+    // Spaces collapsed, trimmed, NFC normalized, and counted AFTER normalization
+    const padded = `  \u00A0${"a".repeat(100)}\u00A0\u2003  ${"b".repeat(99)}\u00A0 `;
+    expect(voidReasonSchema.parse(padded)).toBe(
+      `${"a".repeat(100)} ${"b".repeat(99)}`,
+    );
+    expect(voidReasonSchema.safeParse("   abc   ").success).toBe(false);
+    expect(voidReasonSchema.parse("  ab\u00A0\u00A0cd  ")).toBe("ab cd");
+    expect(voidReasonSchema.parse("Jose\u0301 voided")).toBe("Jos\u00E9 voided");
+
+    // Digits-only (ASCII, Arabic-Indic, Extended Arabic-Indic), symbols-only, emoji-only -> rejected
+    const nonWordReasons = [
+      "12345",
+      "12-34-56",
+      "١٢٣٤٥",
+      "١٢/٣٤٥",
+      "۱۲۳۴۵",
+      "-----",
+      "!@#$%^&*",
+      "😀😁😂😃😄",
+      "αβγδε", // non-Arabic/Latin script only
+    ];
+    for (const bad of nonWordReasons) {
+      const parsed = voidReasonSchema.safeParse(bad);
+      expect(parsed.success, `expected rejection for ${bad}`).toBe(false);
+      if (!parsed.success) {
+        expect(parsed.error.issues.map((i) => i.message).join(" ")).not.toContain(
+          bad,
+        );
+      }
+    }
+
+    // 7 consecutive digits allowed vs 8+ consecutive digits rejected in every digit system & mixed
+    expect(voidReasonSchema.parse("Invoice 1234567 error")).toBe(
+      "Invoice 1234567 error",
+    );
+    expect(voidReasonSchema.parse("فاتورة ١٢٣٤٥٦٧ خطأ")).toBe(
+      "فاتورة ١٢٣٤٥٦٧ خطأ",
+    );
+    expect(voidReasonSchema.parse("فاتورة ۱۲۳۴۵۶۷ خطأ")).toBe(
+      "فاتورة ۱۲۳۴۵۶۷ خطأ",
+    );
+
+    const phoneLikeReasons = [
+      "Call 01012345",
+      "Phone 12345678901",
+      "اتصال ٠١٠١٢٣٤٥",
+      "اتصال ۰۱۲۳۴۵۶۷",
+      "Mixed 1234٥٦٧٨ note",
+    ];
+    for (const bad of phoneLikeReasons) {
+      const parsed = voidReasonSchema.safeParse(bad);
+      expect(parsed.success, `expected phone-run rejection for ${bad}`).toBe(false);
+      if (!parsed.success) {
+        const msg = parsed.error.issues.map((i) => i.message).join(" ");
+        expect(msg).toBe("Describe the reason in words, without phone numbers");
+        expect(msg).not.toContain(bad);
+      }
+    }
+
+    // Control, tab, newline, U+2028/2029, bidi, zero-width, unpaired surrogate -> rejected
+    const hostileReasons = [
+      "Wrong\tamount",
+      "Wrong\namount",
+      "Wrong\ramount",
+      "Wrong\u0000amount",
+      "Wrong\u2028amount",
+      "Wrong\u2029amount",
+      "Wrong\u202Eamount",
+      "Wrong\u2066amount",
+      "Wrong\u200Famount",
+      "Wrong\u061Camount",
+      "Wrong\u200Bamount",
+      "Wrong\u200Camount",
+      "Wrong\u200Damount",
+      "Wrong\u2060amount",
+      "Wrong\uFEFFamount",
+      "Wrong amount\uD800",
+      "\uDC00Wrong amount",
+    ];
+    for (const bad of hostileReasons) {
+      const parsed = voidReasonSchema.safeParse(bad);
+      expect(parsed.success, `expected hygiene rejection for ${JSON.stringify(bad)}`).toBe(
+        false,
+      );
+      if (!parsed.success) {
+        expect(parsed.error.issues.map((i) => i.message).join(" ")).not.toContain(
+          bad,
+        );
+      }
+    }
+  });
+
+  it("validates voidTransactionRequestSchema strictness and serializes only id, reference, and voidedAt", () => {
+    const parsed = voidTransactionRequestSchema.parse({
+      branchId: 1,
+      reason: "  Wrong   amount  entered  ",
+    });
+    expect(parsed).toEqual({
+      branchId: 1,
+      reason: "Wrong amount entered",
+    });
+
+    const missingReason = voidTransactionRequestSchema.safeParse({ branchId: 1 });
+    expect(missingReason.success).toBe(false);
+    if (!missingReason.success) {
+      expect(missingReason.error.flatten().fieldErrors.reason).toBeDefined();
+    }
+
+    const unknownField = voidTransactionRequestSchema.safeParse({
+      branchId: 1,
+      reason: "Wrong amount entered",
+      extra: "nope",
+    });
+    expect(unknownField.success).toBe(false);
+
+    const rowWithSensitiveExtras = {
+      id: 42,
+      reference: "BR1-INV-2026-0007",
+      voided_at: "2026-12-03T16:10:00+02:00",
+      voided_by: 99,
+      void_reason: "Secret internal void reason",
+      amount: 500,
+      branch_id: 1,
+      idempotency_key: validUuidLower,
+    };
+
+    const voidResponse = serializeVoidedTransaction(rowWithSensitiveExtras);
+    expect(Object.keys(voidResponse)).toEqual(["transaction"]);
+    expect(Object.keys(voidResponse.transaction).sort()).toEqual([
+      "id",
+      "reference",
+      "voidedAt",
+    ]);
+    expect(voidResponse).toEqual({
+      transaction: {
+        id: 42,
+        reference: "BR1-INV-2026-0007",
+        voidedAt: "2026-12-03T16:10:00+02:00",
+      },
+    });
   });
 });

@@ -300,3 +300,47 @@ export function insertTransaction(
     reference: generatedRef.reference,
   };
 }
+
+export interface VoidTransactionFields {
+  readonly id: number;
+  readonly branchId: number;
+  readonly voidedAt: string;
+  readonly voidedBy: number;
+  readonly voidReason: string;
+}
+
+/**
+ * Sets `voided_at`, `voided_by`, and `void_reason` together on an unvoided
+ * transaction inside `runImmediateTransaction`, relying on the database's
+ * `transactions_before_update` trigger to enforce one-time voiding and timestamp
+ * ordering.
+ */
+export function voidTransaction(
+  db: Database.Database,
+  fields: VoidTransactionFields,
+): void {
+  const activeTxToken = getActiveImmediateTransactionToken(db);
+  if (!db.inTransaction || activeTxToken === undefined) {
+    throw new Error(
+      "voidTransaction must be called inside runImmediateTransaction",
+    );
+  }
+
+  const info = db
+    .prepare(
+      `UPDATE transactions
+       SET voided_at = ?, voided_by = ?, void_reason = ?
+       WHERE id = ? AND branch_id = ?`,
+    )
+    .run(
+      fields.voidedAt,
+      fields.voidedBy,
+      fields.voidReason,
+      fields.id,
+      fields.branchId,
+    );
+
+  if (info.changes !== 1) {
+    throw new Error("Transaction not found when applying void");
+  }
+}

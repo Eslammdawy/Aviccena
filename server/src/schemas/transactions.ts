@@ -4,12 +4,14 @@ import {
   MAX_CONFIGURABLE_TRANSACTION_AMOUNT_EGP,
 } from "../config/env.js";
 import type { PatientSource } from "../domain/split.js";
+import { countCodePoints } from "./auth.js";
 import {
   branchIdNumberSchema,
   patientSourceSchema,
   paymentMethodSchema,
 } from "./domain.js";
 import { doctorIdNumberSchema } from "./reservations.js";
+import { normalizeText, validateTextHygiene } from "./textHygiene.js";
 
 export type { PatientSource };
 export type PaymentMethod = z.infer<typeof paymentMethodSchema>;
@@ -203,3 +205,95 @@ export function serializeTransaction(
     reservationDate: hasReservation ? reservationRow.date : null,
   };
 }
+
+export const MIN_VOID_REASON_CODE_POINTS = 5;
+export const MAX_VOID_REASON_CODE_POINTS = 200;
+
+const HAS_ARABIC_OR_LATIN_LETTER_REGEX =
+  /(?=\p{L})(?:\p{Script=Latin}|\p{Script=Arabic})/u;
+const CONSECUTIVE_DIGITS_8_PLUS_REGEX = /[0-9\u0660-\u0669\u06F0-\u06F9]{8,}/;
+
+/**
+ * Shared void reason schema: rejects unpaired surrogates, control characters,
+ * tabs/line breaks, U+2028/U+2029, bidi controls, and zero-width characters;
+ * collapses Unicode whitespace runs, trims, and normalizes to NFC; enforces
+ * 5-200 Unicode code points, >=1 Arabic or Latin letter, and rejects runs of
+ * 8+ consecutive digits (ASCII, Arabic-Indic, or Extended Arabic-Indic).
+ * Never echoes submitted text in validation messages.
+ */
+export const voidReasonSchema = z
+  .string({
+    required_error: "Void reason is required",
+    invalid_type_error: "Void reason must be a string",
+  })
+  .superRefine((raw, ctx) => {
+    validateTextHygiene(raw, "Void reason", ctx);
+  })
+  .transform((raw) => normalizeText(raw))
+  .superRefine((normalized, ctx) => {
+    const codePointLength = countCodePoints(normalized);
+    if (
+      codePointLength < MIN_VOID_REASON_CODE_POINTS ||
+      codePointLength > MAX_VOID_REASON_CODE_POINTS
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: `Void reason must be between ${MIN_VOID_REASON_CODE_POINTS} and ${MAX_VOID_REASON_CODE_POINTS} characters`,
+      });
+      return;
+    }
+
+    if (!HAS_ARABIC_OR_LATIN_LETTER_REGEX.test(normalized)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "Void reason must describe the reason in Arabic or English words",
+      });
+      return;
+    }
+
+    if (CONSECUTIVE_DIGITS_8_PLUS_REGEX.test(normalized)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "Describe the reason in words, without phone numbers",
+      });
+    }
+  });
+
+export const voidTransactionRequestSchema = z
+  .object({
+    branchId: branchIdNumberSchema,
+    reason: voidReasonSchema,
+  })
+  .strict();
+
+export type VoidTransactionRequest = z.infer<
+  typeof voidTransactionRequestSchema
+>;
+
+export interface SerializableVoidedTransactionRow {
+  readonly id: number;
+  readonly reference: string;
+  readonly voided_at: string;
+}
+
+/**
+ * Dedicated explicit serializer for void-bill responses.
+ * Lists only `id`, `reference`, and `voidedAt` so `void_reason`, `voided_by`,
+ * financial fields, or patient data can never leak.
+ */
+export function serializeVoidedTransaction(
+  row: SerializableVoidedTransactionRow,
+) {
+  return {
+    transaction: {
+      id: row.id,
+      reference: row.reference,
+      voidedAt: row.voided_at,
+    },
+  };
+}
+
+export type VoidTransactionResponse = ReturnType<
+  typeof serializeVoidedTransaction
+>;
+export type VoidedTransactionDto = VoidTransactionResponse["transaction"];

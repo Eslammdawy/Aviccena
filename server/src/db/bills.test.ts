@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   generateTransactionReference,
   insertTransaction,
+  voidTransaction,
   type GeneratedTransactionReference,
 } from "./bills.js";
 import { openDatabase } from "./connection.js";
@@ -502,5 +503,99 @@ describe("transaction reference generation and DB bill insertion", () => {
         (_, i) => `MAI-INV-2026-${String(i + 1).padStart(4, "0")}`,
       ),
     );
+  });
+
+  it("voids a transaction inside runImmediateTransaction, preserves financial fields, and lets triggers reject re-voids and earlier timestamps", () => {
+    const { db, br1Id, docBr1Id, userId } = setupMigratedFixture();
+    const createdNow = new Date("2026-12-03T12:00:00Z");
+
+    const inserted = runImmediateTransaction(db, () => {
+      const gen = generateTransactionReference(db, {
+        branchId: br1Id,
+        now: () => createdNow,
+      });
+      return insertTransaction(db, gen, {
+        branchId: br1Id,
+        idempotencyKey: "550e8400-e29b-41d4-a716-446655440099",
+        doctorId: docBr1Id,
+        amount: 500,
+        patientSource: "clinic",
+        clinicRateBp: 3000,
+        platformRateBp: 0,
+        paymentMethod: "cash",
+        createdBy: userId,
+      });
+    });
+
+    // Must be called inside runImmediateTransaction
+    expect(() =>
+      voidTransaction(db, {
+        id: inserted.id,
+        branchId: br1Id,
+        voidedAt: "2026-12-03T14:05:00+02:00",
+        voidedBy: userId,
+        voidReason: "Mistake in billing",
+      }),
+    ).toThrow(/runImmediateTransaction/);
+
+    // Earlier voided_at hits trigger
+    expect(() =>
+      runImmediateTransaction(db, () => {
+        voidTransaction(db, {
+          id: inserted.id,
+          branchId: br1Id,
+          voidedAt: "2026-12-03T13:59:59+02:00",
+          voidedBy: userId,
+          voidReason: "Earlier clock",
+        });
+      }),
+    ).toThrow(/Transaction voided_at cannot be earlier than created_at/);
+
+    // Successful void
+    runImmediateTransaction(db, () => {
+      voidTransaction(db, {
+        id: inserted.id,
+        branchId: br1Id,
+        voidedAt: "2026-12-03T14:05:00+02:00",
+        voidedBy: userId,
+        voidReason: "Wrong amount entered",
+      });
+    });
+
+    const row = db
+      .prepare(
+        `SELECT amount, clinic_amount, doctor_amount, voided_at, voided_by, void_reason
+         FROM transactions
+         WHERE id = ?`,
+      )
+      .get(inserted.id) as {
+      amount: number;
+      clinic_amount: number;
+      doctor_amount: number;
+      voided_at: string;
+      voided_by: number;
+      void_reason: string;
+    };
+    expect(row).toEqual({
+      amount: 500,
+      clinic_amount: 150,
+      doctor_amount: 350,
+      voided_at: "2026-12-03T14:05:00+02:00",
+      voided_by: userId,
+      void_reason: "Wrong amount entered",
+    });
+
+    // Second void hits trigger
+    expect(() =>
+      runImmediateTransaction(db, () => {
+        voidTransaction(db, {
+          id: inserted.id,
+          branchId: br1Id,
+          voidedAt: "2026-12-03T14:06:00+02:00",
+          voidedBy: userId,
+          voidReason: "Second attempt",
+        });
+      }),
+    ).toThrow(/Voided transactions cannot be modified/);
   });
 });

@@ -10,7 +10,7 @@ import express, { type Express } from "express";
 import { afterEach, describe, expect, it } from "vitest";
 import { createApp, disposeApp, type CreateAppOptions } from "../app.js";
 import type { PasswordService } from "../auth/password.js";
-import { insertTransaction } from "../db/bills.js";
+import { generateTransactionReference, insertTransaction } from "../db/bills.js";
 import { openDatabase } from "../db/connection.js";
 import { resolveDefaultMigrationsDir, runMigrations } from "../db/migrator.js";
 import { generateReservationReference, insertReservation } from "../db/reservations.js";
@@ -21,6 +21,7 @@ import { formatCairoIsoTimestamp } from "../utils/time.js";
 import {
   createTransactionsRouter,
   type CreateTransactionResponse,
+  type VoidTransactionResponse,
 } from "./transactions.js";
 
 const ALLOWED_ORIGIN = "http://localhost:5173";
@@ -396,6 +397,9 @@ describe("POST /api/transactions bill-creation API", () => {
     enableRequestLogging?: boolean;
     logRequest?: (line: string) => void;
     logError?: (line: string) => void;
+    logWarn?: (line: string) => void;
+    auditWriter?: CreateAppOptions["auditWriter"];
+    sessionConfig?: CreateAppOptions["sessionConfig"];
     extraApiRoutes?: CreateAppOptions["extraApiRoutes"];
   }) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "avicenna-tx-routes-"));
@@ -419,6 +423,9 @@ describe("POST /api/transactions bill-creation API", () => {
       enableRequestLogging: options?.enableRequestLogging,
       logRequest: options?.logRequest,
       logError: options?.logError,
+      logWarn: options?.logWarn,
+      auditWriter: options?.auditWriter,
+      sessionConfig: options?.sessionConfig,
       extraApiRoutes: options?.extraApiRoutes,
     });
     appsToDispose.push(app);
@@ -1827,5 +1834,1550 @@ describe("POST /api/transactions bill-creation API", () => {
     }
 
     expect(observedBillFirst || observedCancelFirst).toBe(true);
+  });
+
+  it("consumes zero reference numbers and writes zero audit rows across all POST /api/transactions refusals and rollbacks, and never logs or audits patient data", async () => {
+    const requestLogs: string[] = [];
+    const errorLogs: string[] = [];
+    let failNextTxAudit = false;
+
+    const { writeAuditLog } = await import("../db/audit.js");
+    const { baseUrl, seed, db } = await setupAppFixture({
+      enableRequestLogging: true,
+      logRequest: (line) => requestLogs.push(line),
+      logError: (line) => errorLogs.push(line),
+      auditWriter: (dbArg, entry, opts) => {
+        if (failNextTxAudit && entry.action === "transaction.created") {
+          failNextTxAudit = false;
+          throw new Error("Simulated audit failure");
+        }
+        return writeAuditLog(dbArg, entry, opts);
+      },
+    });
+
+    const recCookie = await loginAs(baseUrl, "rec_b1", "RecPass!123");
+    const mustChangeCookie = await loginAs(
+      baseUrl,
+      "rec_must_change",
+      "RecPass!123",
+    );
+    const mgrCookie = await loginAs(baseUrl, "mgr_tx", "MgrPass!123");
+
+    // Seed distinctive patient data on reservations in branch 1 and branch 2
+    const distinctivePatient = {
+      name: "Patient Zayd Al-Mansoor",
+      phone: "01599887766",
+      room: "Suite 909",
+    };
+
+    const insertCustomReservation = (params: {
+      branchId: number;
+      doctorId: number;
+      createdBy: number;
+      date: string;
+      time: string;
+      status?: "booked" | "completed" | "cancelled" | "no_show";
+    }) => {
+      const nowDate = new Date("2026-12-03T10:00:00Z");
+      const created = runImmediateTransaction(db, () => {
+        const gen = generateReservationReference(db, {
+          branchId: params.branchId,
+          now: () => nowDate,
+        });
+        return insertReservation(db, gen, {
+          branchId: params.branchId,
+          doctorId: params.doctorId,
+          patientName: distinctivePatient.name,
+          phone: distinctivePatient.phone,
+          date: params.date,
+          time: params.time,
+          room: distinctivePatient.room,
+          createdBy: params.createdBy,
+        });
+      });
+      if (params.status && params.status !== "booked") {
+        db.prepare(
+          "UPDATE reservations SET status = ?, updated_at = ? WHERE id = ?",
+        ).run(params.status, "2026-12-03T12:05:00+02:00", created.id);
+      }
+      return created;
+    };
+
+    const bookedRes = insertCustomReservation({
+      branchId: seed.branch1Id,
+      doctorId: seed.docB1ActiveId,
+      createdBy: seed.recB1Id,
+      date: "2026-12-18",
+      time: "10:00",
+      status: "booked",
+    });
+    const cancelledRes = insertCustomReservation({
+      branchId: seed.branch1Id,
+      doctorId: seed.docB1ActiveId,
+      createdBy: seed.recB1Id,
+      date: "2026-12-18",
+      time: "10:30",
+      status: "cancelled",
+    });
+    const otherBranchRes = insertCustomReservation({
+      branchId: seed.branch2Id,
+      doctorId: seed.docB2ActiveId,
+      createdBy: seed.recMultiId,
+      date: "2026-12-18",
+      time: "11:00",
+      status: "booked",
+    });
+
+    // Baseline successful bill for bookedRes -> BR1-INV-2026-0001
+    const baselineKey = crypto.randomUUID();
+    const baselineRes = await apiJson<CreateTransactionResponse>(
+      baseUrl,
+      "POST",
+      "/api/transactions",
+      recCookie,
+      {
+        branchId: seed.branch1Id,
+        idempotencyKey: baselineKey,
+        doctorId: seed.docB1ActiveId,
+        reservationId: bookedRes.id,
+        amount: 400,
+        patientSource: "clinic",
+        clinicRateBp: 3000,
+        paymentMethod: "cash",
+      },
+    );
+    expect(baselineRes.status).toBe(201);
+    expect(baselineRes.body.transaction.reference).toBe("BR1-INV-2026-0001");
+
+    // Replay of baseline bill -> 200, counter stays 1, audit unchanged
+    const baselineReplay = await apiJson<CreateTransactionResponse>(
+      baseUrl,
+      "POST",
+      "/api/transactions",
+      recCookie,
+      {
+        branchId: seed.branch1Id,
+        idempotencyKey: baselineKey,
+        doctorId: seed.docB1ActiveId,
+        reservationId: bookedRes.id,
+        amount: 400,
+        patientSource: "clinic",
+        clinicRateBp: 3000,
+        paymentMethod: "cash",
+      },
+    );
+    expect(baselineReplay.status).toBe(200);
+
+    const auditCountBaseline = (
+      db.prepare("SELECT COUNT(*) AS c FROM audit_log").get() as { c: number }
+    ).c;
+    expect(getTransactionCounter(db, seed.branch1Id)).toBe(1);
+    expect(getTransactionCounter(db, seed.branch2Id)).toBe(0);
+
+    const refusalCases: Array<{
+      name: string;
+      cookie: string | null;
+      body: Record<string, unknown>;
+      expectedStatus: number;
+      expectedCode: string;
+    }> = [
+      {
+        name: "401 UNAUTHENTICATED",
+        cookie: null,
+        body: {
+          branchId: seed.branch1Id,
+          idempotencyKey: crypto.randomUUID(),
+          doctorId: seed.docB1ActiveId,
+          reservationId: bookedRes.id,
+          amount: 200,
+          patientSource: "clinic",
+          clinicRateBp: 3000,
+          paymentMethod: "cash",
+        },
+        expectedStatus: 401,
+        expectedCode: "UNAUTHENTICATED",
+      },
+      {
+        name: "403 PASSWORD_CHANGE_REQUIRED",
+        cookie: mustChangeCookie,
+        body: {
+          branchId: seed.branch1Id,
+          idempotencyKey: crypto.randomUUID(),
+          doctorId: seed.docB1ActiveId,
+          reservationId: bookedRes.id,
+          amount: 200,
+          patientSource: "clinic",
+          clinicRateBp: 3000,
+          paymentMethod: "cash",
+        },
+        expectedStatus: 403,
+        expectedCode: "PASSWORD_CHANGE_REQUIRED",
+      },
+      {
+        name: "403 FORBIDDEN (unauthorized branch)",
+        cookie: recCookie,
+        body: {
+          branchId: seed.branch2Id,
+          idempotencyKey: crypto.randomUUID(),
+          doctorId: seed.docB2ActiveId,
+          reservationId: otherBranchRes.id,
+          amount: 200,
+          patientSource: "clinic",
+          clinicRateBp: 3000,
+          paymentMethod: "cash",
+        },
+        expectedStatus: 403,
+        expectedCode: "FORBIDDEN",
+      },
+      {
+        name: "404 NOT_FOUND (manager nonexistent branch)",
+        cookie: mgrCookie,
+        body: {
+          branchId: 999999,
+          idempotencyKey: crypto.randomUUID(),
+          doctorId: seed.docB1ActiveId,
+          amount: 200,
+          patientSource: "clinic",
+          clinicRateBp: 3000,
+          paymentMethod: "cash",
+        },
+        expectedStatus: 404,
+        expectedCode: "NOT_FOUND",
+      },
+      {
+        name: "404 DOCTOR_NOT_FOUND (missing)",
+        cookie: recCookie,
+        body: {
+          branchId: seed.branch1Id,
+          idempotencyKey: crypto.randomUUID(),
+          doctorId: 999999,
+          amount: 200,
+          patientSource: "clinic",
+          clinicRateBp: 3000,
+          paymentMethod: "cash",
+        },
+        expectedStatus: 404,
+        expectedCode: "DOCTOR_NOT_FOUND",
+      },
+      {
+        name: "404 DOCTOR_NOT_FOUND (cross-branch)",
+        cookie: recCookie,
+        body: {
+          branchId: seed.branch1Id,
+          idempotencyKey: crypto.randomUUID(),
+          doctorId: seed.docB2ActiveId,
+          amount: 200,
+          patientSource: "clinic",
+          clinicRateBp: 3000,
+          paymentMethod: "cash",
+        },
+        expectedStatus: 404,
+        expectedCode: "DOCTOR_NOT_FOUND",
+      },
+      {
+        name: "409 DOCTOR_INACTIVE (walk-in)",
+        cookie: recCookie,
+        body: {
+          branchId: seed.branch1Id,
+          idempotencyKey: crypto.randomUUID(),
+          doctorId: seed.docB1InactiveId,
+          amount: 200,
+          patientSource: "clinic",
+          clinicRateBp: 3000,
+          paymentMethod: "cash",
+        },
+        expectedStatus: 409,
+        expectedCode: "DOCTOR_INACTIVE",
+      },
+      {
+        name: "404 NOT_FOUND (nonexistent reservation)",
+        cookie: recCookie,
+        body: {
+          branchId: seed.branch1Id,
+          idempotencyKey: crypto.randomUUID(),
+          doctorId: seed.docB1ActiveId,
+          reservationId: 999999,
+          amount: 200,
+          patientSource: "clinic",
+          clinicRateBp: 3000,
+          paymentMethod: "cash",
+        },
+        expectedStatus: 404,
+        expectedCode: "NOT_FOUND",
+      },
+      {
+        name: "404 NOT_FOUND (cross-branch reservation)",
+        cookie: mgrCookie,
+        body: {
+          branchId: seed.branch1Id,
+          idempotencyKey: crypto.randomUUID(),
+          doctorId: seed.docB1ActiveId,
+          reservationId: otherBranchRes.id,
+          amount: 200,
+          patientSource: "clinic",
+          clinicRateBp: 3000,
+          paymentMethod: "cash",
+        },
+        expectedStatus: 404,
+        expectedCode: "NOT_FOUND",
+      },
+      {
+        name: "400 VALIDATION_ERROR (doctor mismatch)",
+        cookie: recCookie,
+        body: {
+          branchId: seed.branch1Id,
+          idempotencyKey: crypto.randomUUID(),
+          doctorId: seed.docB1Active2Id,
+          reservationId: bookedRes.id,
+          amount: 200,
+          patientSource: "clinic",
+          clinicRateBp: 3000,
+          paymentMethod: "cash",
+        },
+        expectedStatus: 400,
+        expectedCode: "VALIDATION_ERROR",
+      },
+      {
+        name: "409 RESERVATION_CANCELLED",
+        cookie: recCookie,
+        body: {
+          branchId: seed.branch1Id,
+          idempotencyKey: crypto.randomUUID(),
+          doctorId: seed.docB1ActiveId,
+          reservationId: cancelledRes.id,
+          amount: 200,
+          patientSource: "clinic",
+          clinicRateBp: 3000,
+          paymentMethod: "cash",
+        },
+        expectedStatus: 409,
+        expectedCode: "RESERVATION_CANCELLED",
+      },
+      {
+        name: "409 RESERVATION_ALREADY_BILLED",
+        cookie: recCookie,
+        body: {
+          branchId: seed.branch1Id,
+          idempotencyKey: crypto.randomUUID(),
+          doctorId: seed.docB1ActiveId,
+          reservationId: bookedRes.id,
+          amount: 200,
+          patientSource: "clinic",
+          clinicRateBp: 3000,
+          paymentMethod: "cash",
+        },
+        expectedStatus: 409,
+        expectedCode: "RESERVATION_ALREADY_BILLED",
+      },
+    ];
+
+    const capturedErrorBodies: ErrorResponseBody[] = [];
+    for (const tc of refusalCases) {
+      const res = await apiJson<ErrorResponseBody>(
+        baseUrl,
+        "POST",
+        "/api/transactions",
+        tc.cookie,
+        tc.body,
+      );
+      expect(res.status, tc.name).toBe(tc.expectedStatus);
+      expect(res.body.error.code, tc.name).toBe(tc.expectedCode);
+      capturedErrorBodies.push(res.body);
+
+      expect(getTransactionCounter(db, seed.branch1Id), tc.name).toBe(1);
+      expect(getTransactionCounter(db, seed.branch2Id), tc.name).toBe(0);
+      expect(
+        (db.prepare("SELECT COUNT(*) AS c FROM audit_log").get() as { c: number }).c,
+        tc.name,
+      ).toBe(auditCountBaseline);
+    }
+
+    // Forced audit-write failure rolls back bill AND counter
+    failNextTxAudit = true;
+    const auditFailRes = await apiJson<ErrorResponseBody>(
+      baseUrl,
+      "POST",
+      "/api/transactions",
+      recCookie,
+      {
+        branchId: seed.branch1Id,
+        idempotencyKey: crypto.randomUUID(),
+        doctorId: seed.docB1ActiveId,
+        reservationId: bookedRes.id,
+        confirmDuplicate: true,
+        amount: 200,
+        patientSource: "clinic",
+        clinicRateBp: 3000,
+        paymentMethod: "cash",
+      },
+    );
+    expect(auditFailRes.status).toBe(500);
+    expect(auditFailRes.body.error.code).toBe("INTERNAL_ERROR");
+    capturedErrorBodies.push(auditFailRes.body);
+    expect(getTransactionCounter(db, seed.branch1Id)).toBe(1);
+    expect(
+      (db.prepare("SELECT COUNT(*) AS c FROM audit_log").get() as { c: number }).c,
+    ).toBe(auditCountBaseline);
+    expect(
+      db.prepare("SELECT COUNT(*) AS c FROM transactions").get() as { c: number },
+    ).toEqual({ c: 1 });
+
+    // Next successful bill receives BR1-INV-2026-0002 with no gap
+    const nextValid = await apiJson<CreateTransactionResponse>(
+      baseUrl,
+      "POST",
+      "/api/transactions",
+      recCookie,
+      {
+        branchId: seed.branch1Id,
+        idempotencyKey: crypto.randomUUID(),
+        doctorId: seed.docB1ActiveId,
+        reservationId: bookedRes.id,
+        confirmDuplicate: true,
+        amount: 250,
+        patientSource: "clinic",
+        clinicRateBp: 3000,
+        paymentMethod: "card",
+      },
+    );
+    expect(nextValid.status).toBe(201);
+    expect(nextValid.body.transaction.reference).toBe("BR1-INV-2026-0002");
+
+    // Verify no patient data (name, phone, room) leaked into request logs, error logs, audit_log, or error responses
+    const allAuditsText = JSON.stringify(
+      db.prepare("SELECT * FROM audit_log").all(),
+    );
+    const allLogsText = [...requestLogs, ...errorLogs].join("\n");
+    const allErrorsText = JSON.stringify(capturedErrorBodies);
+    const allResponsesText = JSON.stringify([
+      baselineRes.body,
+      baselineReplay.body,
+      nextValid.body,
+    ]);
+
+    for (const pii of [
+      distinctivePatient.name,
+      distinctivePatient.phone,
+      distinctivePatient.room,
+    ]) {
+      expect(allAuditsText).not.toContain(pii);
+      expect(allLogsText).not.toContain(pii);
+      expect(allErrorsText).not.toContain(pii);
+      expect(allResponsesText).not.toContain(pii);
+    }
+  });
+});
+
+describe("POST /api/transactions/:id/void bill-voiding API", () => {
+  const tempDirs: string[] = [];
+  const openDbs: Database.Database[] = [];
+  const runningServers: RunningServer[] = [];
+  const appsToDispose: Express[] = [];
+
+  afterEach(async () => {
+    for (const server of runningServers.splice(0)) {
+      await server.close();
+    }
+    for (const app of appsToDispose.splice(0)) {
+      disposeApp(app);
+    }
+    for (const db of openDbs.splice(0)) {
+      if (db.open) {
+        db.close();
+      }
+    }
+    for (const dir of tempDirs.splice(0)) {
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  });
+
+  async function setupVoidFixture(options?: {
+    now?: () => Date;
+    enableRequestLogging?: boolean;
+    logRequest?: (line: string) => void;
+    logError?: (line: string) => void;
+    logWarn?: (line: string) => void;
+    sessionConfig?: CreateAppOptions["sessionConfig"];
+  }) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "avicenna-tx-void-"));
+    tempDirs.push(dir);
+    const dbPath = path.join(dir, "void.sqlite");
+    const db = openDatabase(dbPath);
+    openDbs.push(db);
+    runMigrations(db, resolveDefaultMigrationsDir());
+
+    let currentNow = new Date("2026-12-03T12:00:00Z");
+    const nowFn = options?.now ?? (() => currentNow);
+    const seed = seedTestData(db, nowFn());
+
+    // Add a second active manager for concurrent-void testing
+    const ts = formatCairoIsoTimestamp(nowFn());
+    const manager2Id = Number(
+      db
+        .prepare(
+          `INSERT INTO users (
+             username, full_name, password_hash, role, branch_id, active, must_change_password, created_at, updated_at
+           ) VALUES (?, ?, ?, 'manager', NULL, 1, 0, ?, ?)`,
+        )
+        .run("mgr_tx_2", "Manager Tx Two", "fast:MgrPass!123", ts, ts)
+        .lastInsertRowid,
+    );
+
+    const app = createApp(db, {
+      nodeEnv: "test",
+      allowedOrigins: [ALLOWED_ORIGIN],
+      passwordService: createFastPasswordService(),
+      now: nowFn,
+      sessionPruneIntervalMs: 0,
+      enableRequestLogging: options?.enableRequestLogging,
+      logRequest: options?.logRequest,
+      logError: options?.logError,
+      logWarn: options?.logWarn,
+      sessionConfig: options?.sessionConfig,
+    });
+    appsToDispose.push(app);
+    const server = await startTestServer(app);
+    runningServers.push(server);
+
+    return {
+      dbPath,
+      db,
+      app,
+      baseUrl: server.baseUrl,
+      seed: { ...seed, manager2Id },
+      setNow: (d: Date) => {
+        currentNow = d;
+      },
+    };
+  }
+
+  async function createBillViaApi(
+    baseUrl: string,
+    cookie: string,
+    params: {
+      branchId: number;
+      doctorId: number;
+      reservationId?: number | null;
+      amount?: number;
+    },
+  ) {
+    const res = await apiJson<CreateTransactionResponse>(
+      baseUrl,
+      "POST",
+      "/api/transactions",
+      cookie,
+      {
+        branchId: params.branchId,
+        idempotencyKey: crypto.randomUUID(),
+        doctorId: params.doctorId,
+        reservationId: params.reservationId ?? null,
+        amount: params.amount ?? 500,
+        patientSource: "clinic",
+        clinicRateBp: 3000,
+        paymentMethod: "cash",
+      },
+    );
+    expect(res.status).toBe(201);
+    return res.body.transaction;
+  }
+
+  it("enforces auth gates, receptionist 403 before lookup, cross-branch 404 parity, manager voiding own/other bill, totals exclusion, and Cache-Control: no-store", async () => {
+    const { app, baseUrl, seed, db, setNow } = await setupVoidFixture({
+      sessionConfig: { activityUpdateThrottleMs: 0 },
+    });
+    expect(findUnprotectedBranchRoutes(app)).toEqual([]);
+
+    const recB1Cookie = await loginAs(baseUrl, "rec_b1", "RecPass!123");
+    const recMultiCookie = await loginAs(baseUrl, "rec_multi", "RecPass!123");
+    const mustChangeCookie = await loginAs(
+      baseUrl,
+      "rec_must_change",
+      "RecPass!123",
+    );
+    const mgrCookie = await loginAs(baseUrl, "mgr_tx", "MgrPass!123");
+
+    const recBillB1 = await createBillViaApi(baseUrl, recB1Cookie, {
+      branchId: seed.branch1Id,
+      doctorId: seed.docB1ActiveId,
+      amount: 500,
+    });
+    const recBillB2 = await createBillViaApi(baseUrl, recMultiCookie, {
+      branchId: seed.branch2Id,
+      doctorId: seed.docB2ActiveId,
+      amount: 350,
+    });
+    const mgrOwnBill = await createBillViaApi(baseUrl, mgrCookie, {
+      branchId: seed.branch1Id,
+      doctorId: seed.docB1ActiveId,
+      amount: 250,
+    });
+
+    // 401 unauthenticated
+    const unauth = await apiJson<ErrorResponseBody>(
+      baseUrl,
+      "POST",
+      `/api/transactions/${recBillB1.id}/void`,
+      null,
+      { branchId: seed.branch1Id, reason: "Wrong amount entered" },
+    );
+    expect(unauth.status).toBe(401);
+    expect(unauth.body.error.code).toBe("UNAUTHENTICATED");
+
+    // 403 must_change_password
+    const mustChange = await apiJson<ErrorResponseBody>(
+      baseUrl,
+      "POST",
+      `/api/transactions/${recBillB1.id}/void`,
+      mustChangeCookie,
+      { branchId: seed.branch1Id, reason: "Wrong amount entered" },
+    );
+    expect(mustChange.status).toBe(403);
+    expect(mustChange.body.error.code).toBe("PASSWORD_CHANGE_REQUIRED");
+
+    // Receptionist gets 403 FORBIDDEN BEFORE any branch/record/body lookup
+    const recVoidOwnBranch = await apiJson<ErrorResponseBody>(
+      baseUrl,
+      "POST",
+      `/api/transactions/${recBillB1.id}/void`,
+      recB1Cookie,
+      { branchId: seed.branch1Id, reason: "Wrong amount entered" },
+    );
+    const recVoidCrossBranch = await apiJson<ErrorResponseBody>(
+      baseUrl,
+      "POST",
+      `/api/transactions/${recBillB2.id}/void`,
+      recB1Cookie,
+      { branchId: seed.branch2Id, reason: "Wrong amount entered" },
+    );
+    const recVoidMissing = await apiJson<ErrorResponseBody>(
+      baseUrl,
+      "POST",
+      `/api/transactions/999999/void`,
+      recB1Cookie,
+      { branchId: 999999, reason: "bad" },
+    );
+    expect(recVoidOwnBranch.status).toBe(403);
+    expect(recVoidOwnBranch.body.error.code).toBe("FORBIDDEN");
+    expect(recVoidCrossBranch.status).toBe(403);
+    expect(recVoidCrossBranch.body).toEqual(recVoidOwnBranch.body);
+    expect(recVoidMissing.status).toBe(403);
+    expect(recVoidMissing.body).toEqual(recVoidOwnBranch.body);
+
+    // Query params and unknown fields rejected
+    const withQuery = await apiJson<ErrorResponseBody>(
+      baseUrl,
+      "POST",
+      `/api/transactions/${recBillB1.id}/void?extra=1`,
+      mgrCookie,
+      { branchId: seed.branch1Id, reason: "Wrong amount entered" },
+    );
+    expect(withQuery.status).toBe(400);
+    expect(withQuery.body.error.code).toBe("VALIDATION_ERROR");
+
+    const withUnknownField = await apiJson<ErrorResponseBody>(
+      baseUrl,
+      "POST",
+      `/api/transactions/${recBillB1.id}/void`,
+      mgrCookie,
+      {
+        branchId: seed.branch1Id,
+        reason: "Wrong amount entered",
+        voidedBy: 99,
+      },
+    );
+    expect(withUnknownField.status).toBe(400);
+    expect(withUnknownField.body.error.code).toBe("VALIDATION_ERROR");
+
+    // Manager targeting a bill in another branch vs nonexistent bill -> identical 404 NOT_FOUND, no session slide, no audit
+    const mgrSessionBefore = db
+      .prepare(
+        "SELECT last_activity_at, idle_expires_at FROM sessions WHERE user_id = ? ORDER BY id DESC LIMIT 1",
+      )
+      .get(seed.managerId) as {
+      last_activity_at: string;
+      idle_expires_at: string;
+    };
+    const auditCountBefore = (
+      db.prepare("SELECT COUNT(*) AS c FROM audit_log").get() as { c: number }
+    ).c;
+
+    setNow(new Date("2026-12-03T12:05:00Z"));
+    const crossBranchBill = await apiJson<ErrorResponseBody>(
+      baseUrl,
+      "POST",
+      `/api/transactions/${recBillB2.id}/void`,
+      mgrCookie,
+      { branchId: seed.branch1Id, reason: "Wrong amount entered" },
+    );
+    const nonexistentBill = await apiJson<ErrorResponseBody>(
+      baseUrl,
+      "POST",
+      `/api/transactions/999999/void`,
+      mgrCookie,
+      { branchId: seed.branch1Id, reason: "Wrong amount entered" },
+    );
+    expect(crossBranchBill.status).toBe(404);
+    expect(crossBranchBill.body.error.code).toBe("NOT_FOUND");
+    expect(crossBranchBill.body.error.details).toBeUndefined();
+    expect(nonexistentBill.status).toBe(404);
+    expect(nonexistentBill.body).toEqual(crossBranchBill.body);
+
+    const mgrSessionAfterDenial = db
+      .prepare(
+        "SELECT last_activity_at, idle_expires_at FROM sessions WHERE user_id = ? ORDER BY id DESC LIMIT 1",
+      )
+      .get(seed.managerId) as {
+      last_activity_at: string;
+      idle_expires_at: string;
+    };
+    expect(mgrSessionAfterDenial).toEqual(mgrSessionBefore);
+    expect(
+      (db.prepare("SELECT COUNT(*) AS c FROM audit_log").get() as { c: number })
+        .c,
+    ).toBe(auditCountBefore);
+
+    // Manager voids receptionist's bill -> 200, Cache-Control: no-store, exact 3 keys, totals exclude voided bill
+    setNow(new Date("2026-12-03T12:06:00Z"));
+    const voidRes = await apiJson<VoidTransactionResponse>(
+      baseUrl,
+      "POST",
+      `/api/transactions/${recBillB1.id}/void`,
+      mgrCookie,
+      {
+        branchId: seed.branch1Id,
+        reason: "  Wrong\u00A0\u00A0amount – charged 500 instead of 250  ",
+      },
+    );
+    expect(voidRes.status).toBe(200);
+    expect(voidRes.headers.get("cache-control")).toBe("no-store");
+    expect(Object.keys(voidRes.body)).toEqual(["transaction"]);
+    expect(Object.keys(voidRes.body.transaction).sort()).toEqual([
+      "id",
+      "reference",
+      "voidedAt",
+    ]);
+    expect(voidRes.body.transaction).toEqual({
+      id: recBillB1.id,
+      reference: recBillB1.reference,
+      voidedAt: "2026-12-03T14:06:00+02:00",
+    });
+
+    const voidedRow = db
+      .prepare(
+        `SELECT voided_at, voided_by, void_reason, amount
+         FROM transactions WHERE id = ?`,
+      )
+      .get(recBillB1.id) as {
+      voided_at: string;
+      voided_by: number;
+      void_reason: string;
+      amount: number;
+    };
+    expect(voidedRow.voided_at).toBe("2026-12-03T14:06:00+02:00");
+    expect(voidedRow.voided_by).toBe(seed.managerId);
+    expect(voidedRow.void_reason).toBe(
+      "Wrong amount – charged 500 instead of 250",
+    );
+
+    // Bill remains in history, excluded from active revenue totals
+    const totals = db
+      .prepare(
+        `SELECT
+           COUNT(*) AS total_count,
+           COALESCE(SUM(CASE WHEN voided_at IS NULL THEN amount ELSE 0 END), 0) AS active_total
+         FROM transactions
+         WHERE branch_id = ?`,
+      )
+      .get(seed.branch1Id) as { total_count: number; active_total: number };
+    expect(totals).toEqual({ total_count: 2, active_total: 250 });
+
+    // Audit entry exact keys & timestamp
+    const voidAudits = db
+      .prepare("SELECT * FROM audit_log WHERE action = 'transaction.voided'")
+      .all() as AuditRow[];
+    expect(voidAudits).toHaveLength(1);
+    expect(voidAudits[0]).toMatchObject({
+      user_id: seed.managerId,
+      action: "transaction.voided",
+      entity: "transaction",
+      entity_id: String(recBillB1.id),
+      created_at: "2026-12-03T14:06:00+02:00",
+    });
+    const parsedDetails = JSON.parse(voidAudits[0]!.details!) as Record<
+      string,
+      unknown
+    >;
+    expect(Object.keys(parsedDetails)).toEqual(["branchId"]);
+    expect(parsedDetails).toEqual({ branchId: seed.branch1Id });
+
+    // Manager may void a bill they created themselves
+    setNow(new Date("2026-12-03T12:07:00Z"));
+    const selfVoidRes = await apiJson<VoidTransactionResponse>(
+      baseUrl,
+      "POST",
+      `/api/transactions/${mgrOwnBill.id}/void`,
+      mgrCookie,
+      {
+        branchId: seed.branch1Id,
+        reason: "خطأ في طريقة الدفع — سيتم الإصدار مرة أخرى",
+      },
+    );
+    expect(selfVoidRes.status).toBe(200);
+    expect(selfVoidRes.body.transaction).toEqual({
+      id: mgrOwnBill.id,
+      reference: mgrOwnBill.reference,
+      voidedAt: "2026-12-03T14:07:00+02:00",
+    });
+  });
+
+  it("returns 409 ALREADY_VOIDED with no details/audit/session-slide and resolves two simultaneous voids cleanly", async () => {
+    const { dbPath, baseUrl, seed, db, setNow } = await setupVoidFixture({
+      sessionConfig: { activityUpdateThrottleMs: 0 },
+    });
+
+    const recCookie = await loginAs(baseUrl, "rec_b1", "RecPass!123");
+    const mgr1Cookie = await loginAs(baseUrl, "mgr_tx", "MgrPass!123");
+    const mgr2Cookie = await loginAs(baseUrl, "mgr_tx_2", "MgrPass!123");
+
+    const bill1 = await createBillViaApi(baseUrl, recCookie, {
+      branchId: seed.branch1Id,
+      doctorId: seed.docB1ActiveId,
+    });
+    const bill2 = await createBillViaApi(baseUrl, recCookie, {
+      branchId: seed.branch1Id,
+      doctorId: seed.docB1ActiveId,
+    });
+
+    // First void succeeds
+    setNow(new Date("2026-12-03T12:05:00Z"));
+    const firstVoid = await apiJson<VoidTransactionResponse>(
+      baseUrl,
+      "POST",
+      `/api/transactions/${bill1.id}/void`,
+      mgr1Cookie,
+      { branchId: seed.branch1Id, reason: "Entered wrong doctor" },
+    );
+    expect(firstVoid.status).toBe(200);
+
+    const sessionBeforeRepeat = db
+      .prepare(
+        "SELECT last_activity_at, idle_expires_at FROM sessions WHERE user_id = ? ORDER BY id DESC LIMIT 1",
+      )
+      .get(seed.manager2Id) as {
+      last_activity_at: string;
+      idle_expires_at: string;
+    };
+
+    // Second void on already-voided bill -> 409 ALREADY_VOIDED, no details, no audit, original fields untouched, no session slide
+    setNow(new Date("2026-12-03T12:08:00Z"));
+    const repeatVoid = await apiJson<ErrorResponseBody>(
+      baseUrl,
+      "POST",
+      `/api/transactions/${bill1.id}/void`,
+      mgr2Cookie,
+      { branchId: seed.branch1Id, reason: "Second manager trying again" },
+    );
+    expect(repeatVoid.status).toBe(409);
+    expect(repeatVoid.body.error.code).toBe("ALREADY_VOIDED");
+    expect(Object.keys(repeatVoid.body.error).sort()).toEqual([
+      "code",
+      "message",
+    ]);
+    expect(repeatVoid.body.error.details).toBeUndefined();
+    const repeatSerialized = JSON.stringify(repeatVoid.body);
+    expect(repeatSerialized).not.toContain("Entered wrong doctor");
+    expect(repeatSerialized).not.toContain("Second manager");
+    expect(repeatSerialized).not.toContain(bill1.reference);
+    expect(repeatSerialized).not.toContain(firstVoid.body.transaction.voidedAt);
+
+    expect(
+      db
+        .prepare(
+          "SELECT COUNT(*) AS c FROM audit_log WHERE action = 'transaction.voided' AND entity_id = ?",
+        )
+        .get(String(bill1.id)),
+    ).toEqual({ c: 1 });
+    expect(
+      db
+        .prepare("SELECT voided_by, void_reason FROM transactions WHERE id = ?")
+        .get(bill1.id),
+    ).toEqual({
+      voided_by: seed.managerId,
+      void_reason: "Entered wrong doctor",
+    });
+    expect(
+      db
+        .prepare(
+          "SELECT last_activity_at, idle_expires_at FROM sessions WHERE user_id = ? ORDER BY id DESC LIMIT 1",
+        )
+        .get(seed.manager2Id),
+    ).toEqual(sessionBeforeRepeat);
+
+    // Two simultaneous HTTP voids by two managers -> exactly one 200 and one 409 ALREADY_VOIDED
+    const [r1, r2] = await Promise.all([
+      apiJson<VoidTransactionResponse | ErrorResponseBody>(
+        baseUrl,
+        "POST",
+        `/api/transactions/${bill2.id}/void`,
+        mgr1Cookie,
+        { branchId: seed.branch1Id, reason: "Manager one simultaneous void" },
+      ),
+      apiJson<VoidTransactionResponse | ErrorResponseBody>(
+        baseUrl,
+        "POST",
+        `/api/transactions/${bill2.id}/void`,
+        mgr2Cookie,
+        { branchId: seed.branch1Id, reason: "Manager two simultaneous void" },
+      ),
+    ]);
+
+    expect([r1.status, r2.status].sort()).toEqual([200, 409]);
+    const winner = r1.status === 200 ? r1 : r2;
+    const loser = r1.status === 409 ? r1 : r2;
+    expect((loser.body as ErrorResponseBody).error.code).toBe("ALREADY_VOIDED");
+    expect((loser.body as ErrorResponseBody).error.details).toBeUndefined();
+
+    const bill2Audits = db
+      .prepare(
+        "SELECT * FROM audit_log WHERE action = 'transaction.voided' AND entity_id = ?",
+      )
+      .all(String(bill2.id)) as AuditRow[];
+    expect(bill2Audits).toHaveLength(1);
+
+    const winnerUserId = winner === r1 ? seed.managerId : seed.manager2Id;
+    expect(bill2Audits[0]!.user_id).toBe(winnerUserId);
+
+    // Cross-connection SQLite worker race on bill3
+    const bill3 = await createBillViaApi(baseUrl, recCookie, {
+      branchId: seed.branch1Id,
+      doctorId: seed.docB1ActiveId,
+    });
+    const currentDir = path.dirname(fileURLToPath(import.meta.url));
+    const connectionUrl = pathToFileURL(
+      path.join(currentDir, "../db/connection.ts"),
+    ).href;
+    const voidWorkerScript = `
+      import { parentPort, workerData } from "node:worker_threads";
+      const { openDatabase } = await import(workerData.connectionUrl);
+      const db = openDatabase(workerData.dbPath);
+      try {
+        try {
+          db.prepare(
+            "UPDATE transactions SET voided_at = ?, voided_by = ?, void_reason = ? WHERE id = ?"
+          ).run(workerData.voidedAt, workerData.voidedBy, "Worker void reason", workerData.txId);
+          parentPort.postMessage({ ok: true });
+        } catch (err) {
+          parentPort.postMessage({ ok: false, message: err instanceof Error ? err.message : String(err) });
+        }
+      } finally {
+        db.close();
+      }
+    `;
+
+    const workerPromise = new Promise<{ ok: boolean; message?: string }>(
+      (resolve, reject) => {
+        const worker = new Worker(voidWorkerScript, {
+          eval: true,
+          execArgv: ["--import", "tsx"],
+          workerData: {
+            dbPath,
+            connectionUrl,
+            txId: bill3.id,
+            voidedAt: "2026-12-03T14:08:00+02:00",
+            voidedBy: seed.manager2Id,
+          },
+        });
+        worker.on("message", resolve);
+        worker.on("error", reject);
+        worker.on("exit", (code) => {
+          if (code !== 0) {
+            reject(new Error(`Worker exited with code ${code}`));
+          }
+        });
+      },
+    );
+
+    const httpVoidPromise = apiJson<VoidTransactionResponse | ErrorResponseBody>(
+      baseUrl,
+      "POST",
+      `/api/transactions/${bill3.id}/void`,
+      mgr1Cookie,
+      { branchId: seed.branch1Id, reason: "HTTP manager void race" },
+    );
+
+    const [workerOutcome, httpOutcome] = await Promise.all([
+      workerPromise,
+      httpVoidPromise,
+    ]);
+    if (httpOutcome.status === 200) {
+      expect(workerOutcome.ok).toBe(false);
+      expect(workerOutcome.message).toMatch(/Voided transactions cannot be modified/i);
+    } else {
+      expect(httpOutcome.status).toBe(409);
+      expect((httpOutcome.body as ErrorResponseBody).error.code).toBe(
+        "ALREADY_VOIDED",
+      );
+      expect(workerOutcome.ok).toBe(true);
+    }
+  });
+
+  it("enforces all reason rules over HTTP, keeps reason & patient data out of logs/audit/errors, and keeps reservation unchanged then cancellable", async () => {
+    const requestLogs: string[] = [];
+    const errorLogs: string[] = [];
+    const warnLogs: string[] = [];
+
+    const { baseUrl, seed, db, setNow } = await setupVoidFixture({
+      enableRequestLogging: true,
+      logRequest: (line) => requestLogs.push(line),
+      logError: (line) => errorLogs.push(line),
+      logWarn: (line) => warnLogs.push(line),
+    });
+
+    const recCookie = await loginAs(baseUrl, "rec_b1", "RecPass!123");
+    const mgrCookie = await loginAs(baseUrl, "mgr_tx", "MgrPass!123");
+
+    const distinctivePatient = {
+      name: "Patient Nadia El-Sayed",
+      phone: "01199887766",
+      room: "Clinic 777",
+    };
+
+    const resRow = runImmediateTransaction(db, () => {
+      const gen = generateReservationReference(db, {
+        branchId: seed.branch1Id,
+        now: () => new Date("2026-12-03T10:00:00Z"),
+      });
+      return insertReservation(db, gen, {
+        branchId: seed.branch1Id,
+        doctorId: seed.docB1ActiveId,
+        patientName: distinctivePatient.name,
+        phone: distinctivePatient.phone,
+        date: "2026-12-15",
+        time: "11:30",
+        room: distinctivePatient.room,
+        createdBy: seed.recB1Id,
+      });
+    });
+
+    const resBefore = db
+      .prepare("SELECT status, updated_at FROM reservations WHERE id = ?")
+      .get(resRow.id) as { status: string; updated_at: string };
+
+    const bill = await createBillViaApi(baseUrl, recCookie, {
+      branchId: seed.branch1Id,
+      doctorId: seed.docB1ActiveId,
+      reservationId: resRow.id,
+    });
+
+    // Cannot cancel while bill is active
+    const cancelBlocked = await apiJson<ErrorResponseBody>(
+      baseUrl,
+      "PATCH",
+      `/api/reservations/${resRow.id}`,
+      recCookie,
+      { branchId: seed.branch1Id, status: "cancelled" },
+    );
+    expect(cancelBlocked.status).toBe(409);
+    expect(cancelBlocked.body.error.code).toBe("RESERVATION_HAS_PAYMENT");
+
+    // Reject invalid reasons over HTTP and confirm error path = "reason" and no reason text echoed
+    const rejectedReasons = [
+      "zzx", // too short (3)
+      "abcd", // boundary 4
+      "a".repeat(201), // boundary 201
+      "12345",
+      "١٢٣٤٥",
+      "۱۲۳۴۵",
+      "-----",
+      "😀😁😂😃😄",
+      "Wrong\tamount",
+      "Wrong\namount",
+      "Wrong\u2028amount",
+      "Wrong\u202Eamount",
+      "Wrong\u200Bamount",
+      "Wrong amount\uD800",
+      "Call 01012345",
+      "اتصال ٠١٠١٢٣٤٥",
+      "اتصال ۰۱۲۳۴۵۶۷",
+    ];
+
+    const capturedErrorBodies: ErrorResponseBody[] = [];
+    for (const badReason of rejectedReasons) {
+      const res = await apiJson<ErrorResponseBody>(
+        baseUrl,
+        "POST",
+        `/api/transactions/${bill.id}/void`,
+        mgrCookie,
+        { branchId: seed.branch1Id, reason: badReason },
+      );
+      expect(res.status, `reason=${JSON.stringify(badReason)}`).toBe(400);
+      expect(res.body.error.code).toBe("VALIDATION_ERROR");
+      const fieldErrors = (
+        res.body.error.details as { fieldErrors?: Record<string, string[]> }
+      )?.fieldErrors;
+      expect(fieldErrors?.reason).toBeDefined();
+      capturedErrorBodies.push(res.body);
+      expect(JSON.stringify(res.body)).not.toContain(badReason);
+    }
+
+    // Valid normalized reason stored cleanly
+    const validRawReason =
+      "  Wrong\u00A0\u00A0amount – charged 500 instead of 250  ";
+    const expectedStoredReason = "Wrong amount – charged 500 instead of 250";
+    setNow(new Date("2026-12-03T12:05:00Z"));
+    const voidSuccess = await apiJson<VoidTransactionResponse>(
+      baseUrl,
+      "POST",
+      `/api/transactions/${bill.id}/void`,
+      mgrCookie,
+      { branchId: seed.branch1Id, reason: validRawReason },
+    );
+    expect(voidSuccess.status).toBe(200);
+
+    const storedReason = (
+      db
+        .prepare("SELECT void_reason FROM transactions WHERE id = ?")
+        .get(bill.id) as { void_reason: string }
+    ).void_reason;
+    expect(storedReason).toBe(expectedStoredReason);
+
+    // Reservation status & updated_at unchanged, zero reservation status audit rows
+    const resAfterVoid = db
+      .prepare("SELECT status, updated_at FROM reservations WHERE id = ?")
+      .get(resRow.id) as { status: string; updated_at: string };
+    expect(resAfterVoid).toEqual(resBefore);
+    expect(
+      db
+        .prepare(
+          "SELECT COUNT(*) AS c FROM audit_log WHERE entity = 'reservation'",
+        )
+        .get(),
+    ).toEqual({ c: 0 });
+
+    // Reservation can now be cancelled
+    const cancelAfterVoid = await apiJson<{ reservation: { status: string } }>(
+      baseUrl,
+      "PATCH",
+      `/api/reservations/${resRow.id}`,
+      recCookie,
+      { branchId: seed.branch1Id, status: "cancelled" },
+    );
+    expect(cancelAfterVoid.status).toBe(200);
+    expect(cancelAfterVoid.body.reservation.status).toBe("cancelled");
+
+    // Also verify 5-char, 200-char, 7-digit, and Arabic reasons succeed over HTTP
+    const billExtra = await createBillViaApi(baseUrl, recCookie, {
+      branchId: seed.branch1Id,
+      doctorId: seed.docB1ActiveId,
+    });
+    const fiveCharRes = await apiJson<VoidTransactionResponse>(
+      baseUrl,
+      "POST",
+      `/api/transactions/${billExtra.id}/void`,
+      mgrCookie,
+      { branchId: seed.branch1Id, reason: "abcde" },
+    );
+    expect(fiveCharRes.status).toBe(200);
+
+    const billMax = await createBillViaApi(baseUrl, recCookie, {
+      branchId: seed.branch1Id,
+      doctorId: seed.docB1ActiveId,
+    });
+    const maxReason = `${"a".repeat(192)} 1234567`; // 200 code points, 7 digits
+    const maxRes = await apiJson<VoidTransactionResponse>(
+      baseUrl,
+      "POST",
+      `/api/transactions/${billMax.id}/void`,
+      mgrCookie,
+      { branchId: seed.branch1Id, reason: maxReason },
+    );
+    expect(maxRes.status).toBe(200);
+
+    // Verify no reason text and no patient data appear anywhere in logs, audit_log, or responses
+    const allAuditsText = JSON.stringify(
+      db.prepare("SELECT * FROM audit_log").all(),
+    );
+    const allLogsText = [...requestLogs, ...errorLogs, ...warnLogs].join("\n");
+    const allErrorsText = JSON.stringify(capturedErrorBodies);
+    const allSuccessText = JSON.stringify([
+      voidSuccess.body,
+      fiveCharRes.body,
+      maxRes.body,
+    ]);
+
+    for (const secret of [
+      validRawReason,
+      expectedStoredReason,
+      "abcde",
+      maxReason,
+      ...rejectedReasons,
+      distinctivePatient.name,
+      distinctivePatient.phone,
+      distinctivePatient.room,
+    ]) {
+      expect(allAuditsText).not.toContain(secret);
+      expect(allLogsText).not.toContain(secret);
+      expect(allErrorsText).not.toContain(secret);
+      expect(allSuccessText).not.toContain(secret);
+    }
+  });
+
+  it("enforces fixed-clock instant rules (same second, 1s/far earlier 409 VOID_CLOCK_CONFLICT, different UTC offset, Cairo DST fall-back) and logs warning safely", async () => {
+    const warnLogs: string[] = [];
+    const { baseUrl, seed, db, setNow } = await setupVoidFixture({
+      logWarn: (line) => warnLogs.push(line),
+      sessionConfig: { activityUpdateThrottleMs: 0 },
+    });
+
+    const recCookie = await loginAs(baseUrl, "rec_b1", "RecPass!123");
+    const mgrCookie = await loginAs(baseUrl, "mgr_tx", "MgrPass!123");
+
+    // 1. Void in the exact same second as creation -> allowed (200)
+    setNow(new Date("2026-12-03T12:00:00Z"));
+    const sameSecBill = await createBillViaApi(baseUrl, recCookie, {
+      branchId: seed.branch1Id,
+      doctorId: seed.docB1ActiveId,
+    });
+    const sameSecVoid = await apiJson<VoidTransactionResponse>(
+      baseUrl,
+      "POST",
+      `/api/transactions/${sameSecBill.id}/void`,
+      mgrCookie,
+      { branchId: seed.branch1Id, reason: "Voided same second" },
+    );
+    expect(sameSecVoid.status).toBe(200);
+    expect(sameSecVoid.body.transaction.voidedAt).toBe(
+      "2026-12-03T14:00:00+02:00",
+    );
+    expect(warnLogs).toHaveLength(0);
+
+    // 2. Void just after creation (+1s) -> allowed (200)
+    const afterBill = await createBillViaApi(baseUrl, recCookie, {
+      branchId: seed.branch1Id,
+      doctorId: seed.docB1ActiveId,
+    });
+    setNow(new Date("2026-12-03T12:00:01Z"));
+    const afterVoid = await apiJson<VoidTransactionResponse>(
+      baseUrl,
+      "POST",
+      `/api/transactions/${afterBill.id}/void`,
+      mgrCookie,
+      { branchId: seed.branch1Id, reason: "Voided one second later" },
+    );
+    expect(afterVoid.status).toBe(200);
+    expect(afterVoid.body.transaction.voidedAt).toBe(
+      "2026-12-03T14:00:01+02:00",
+    );
+
+    // 3. Clock 1 second earlier than created_at -> 409 VOID_CLOCK_CONFLICT
+    setNow(new Date("2026-12-03T12:10:00Z"));
+    const skewBill = await createBillViaApi(baseUrl, recCookie, {
+      branchId: seed.branch1Id,
+      doctorId: seed.docB1ActiveId,
+    });
+
+    const mgrSessionBeforeSkew = db
+      .prepare(
+        "SELECT last_activity_at, idle_expires_at FROM sessions WHERE user_id = ? ORDER BY id DESC LIMIT 1",
+      )
+      .get(seed.managerId) as {
+      last_activity_at: string;
+      idle_expires_at: string;
+    };
+    const auditsBeforeSkew = (
+      db.prepare("SELECT COUNT(*) AS c FROM audit_log").get() as { c: number }
+    ).c;
+
+    setNow(new Date("2026-12-03T12:09:59Z"));
+    const skew1s = await apiJson<ErrorResponseBody>(
+      baseUrl,
+      "POST",
+      `/api/transactions/${skewBill.id}/void`,
+      mgrCookie,
+      { branchId: seed.branch1Id, reason: "Clock skewed one second back" },
+    );
+    expect(skew1s.status).toBe(409);
+    expect(skew1s.body.error.code).toBe("VOID_CLOCK_CONFLICT");
+    expect(skew1s.body.error.details).toBeUndefined();
+    expect(skew1s.body.error.message).toMatch(/try again in a moment/i);
+    expect(skew1s.body.error.message.toLowerCase()).not.toContain("clock");
+    expect(JSON.stringify(skew1s.body)).not.toContain(skewBill.reference);
+    expect(JSON.stringify(skew1s.body)).not.toContain("2026-12-03");
+    expect(JSON.stringify(skew1s.body)).not.toContain("Clock skewed");
+
+    expect(warnLogs).toHaveLength(1);
+    expect(warnLogs[0]).toBe("WARN code=VOID_CLOCK_CONFLICT gapSeconds=1");
+
+    // Nothing changed: bill unvoided, zero audit rows, session unchanged
+    expect(
+      db
+        .prepare(
+          "SELECT voided_at, voided_by, void_reason FROM transactions WHERE id = ?",
+        )
+        .get(skewBill.id),
+    ).toEqual({ voided_at: null, voided_by: null, void_reason: null });
+    expect(
+      (db.prepare("SELECT COUNT(*) AS c FROM audit_log").get() as { c: number })
+        .c,
+    ).toBe(auditsBeforeSkew);
+    expect(
+      db
+        .prepare(
+          "SELECT last_activity_at, idle_expires_at FROM sessions WHERE user_id = ? ORDER BY id DESC LIMIT 1",
+        )
+        .get(seed.managerId),
+    ).toEqual(mgrSessionBeforeSkew);
+
+    // 4. Clock far earlier (3600s) -> 409 VOID_CLOCK_CONFLICT, gapSeconds=3600
+    setNow(new Date("2026-12-03T11:10:00Z"));
+    const skew1h = await apiJson<ErrorResponseBody>(
+      baseUrl,
+      "POST",
+      `/api/transactions/${skewBill.id}/void`,
+      mgrCookie,
+      { branchId: seed.branch1Id, reason: "Clock skewed one hour back" },
+    );
+    expect(skew1h.status).toBe(409);
+    expect(skew1h.body.error.code).toBe("VOID_CLOCK_CONFLICT");
+    expect(warnLogs).toHaveLength(2);
+    expect(warnLogs[1]).toBe("WARN code=VOID_CLOCK_CONFLICT gapSeconds=3600");
+    expect(
+      (db.prepare("SELECT COUNT(*) AS c FROM audit_log").get() as { c: number })
+        .c,
+    ).toBe(auditsBeforeSkew);
+
+    // 5. Same instant written with a different UTC offset (+03:00 vs +02:00) -> allowed (200)
+    setNow(new Date("2026-12-03T12:00:00Z"));
+    const diffOffsetTxId = Number(
+      db
+        .prepare(
+          `INSERT INTO transactions (
+             reference, idempotency_key, branch_id, reservation_id, doctor_id, business_date,
+             amount, patient_source, clinic_rate_bp, platform_rate_bp, doctor_rate_bp,
+             clinic_amount, platform_amount, doctor_amount, payment_method, created_by, created_at
+           ) VALUES (?, ?, ?, NULL, ?, '2026-12-03', 300, 'clinic', 3000, 0, 7000, 90, 0, 210, 'cash', ?, '2026-12-03T15:00:00+03:00')`,
+        )
+        .run(
+          "BR1-INV-2026-9901",
+          crypto.randomUUID(),
+          seed.branch1Id,
+          seed.docB1ActiveId,
+          seed.recB1Id,
+        ).lastInsertRowid,
+    );
+    const diffOffsetVoid = await apiJson<VoidTransactionResponse>(
+      baseUrl,
+      "POST",
+      `/api/transactions/${diffOffsetTxId}/void`,
+      mgrCookie,
+      { branchId: seed.branch1Id, reason: "Same instant different offset" },
+    );
+    expect(diffOffsetVoid.status).toBe(200);
+    expect(diffOffsetVoid.body.transaction.voidedAt).toBe(
+      "2026-12-03T14:00:00+02:00",
+    );
+
+    // 6. Cairo DST fall-back hour (2026-10-29T23:59:50+03:00 -> 2026-10-29T23:00:10+02:00) -> allowed (200)
+    // Lexicographical string "23:00:10" < "23:59:50", but instant 21:00:10Z > 20:59:50Z
+    setNow(new Date("2026-10-29T20:59:50Z"));
+    const dstRecCookie = await loginAs(baseUrl, "rec_b1", "RecPass!123");
+    const dstMgrCookie = await loginAs(baseUrl, "mgr_tx", "MgrPass!123");
+    const dstBill = await createBillViaApi(baseUrl, dstRecCookie, {
+      branchId: seed.branch1Id,
+      doctorId: seed.docB1ActiveId,
+    });
+    expect(dstBill.createdAt).toBe("2026-10-29T23:59:50+03:00");
+
+    setNow(new Date("2026-10-29T21:00:10Z"));
+    const dstVoid = await apiJson<VoidTransactionResponse>(
+      baseUrl,
+      "POST",
+      `/api/transactions/${dstBill.id}/void`,
+      dstMgrCookie,
+      { branchId: seed.branch1Id, reason: "DST fall back hour void" },
+    );
+    expect(dstVoid.status).toBe(200);
+    expect(dstVoid.body.transaction.voidedAt).toBe("2026-10-29T23:00:10+02:00");
+  });
+
+  it("maps SQLite trigger errors to 409 VOID_CLOCK_CONFLICT and 409 ALREADY_VOIDED when application checks are bypassed", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "avicenna-tx-void-trig-"));
+    tempDirs.push(dir);
+    const dbPath = path.join(dir, "void-trigger.sqlite");
+    const db = openDatabase(dbPath);
+    openDbs.push(db);
+    runMigrations(db, resolveDefaultMigrationsDir());
+
+    const createdNow = new Date("2026-12-03T12:10:00Z");
+    const seed = seedTestData(db, createdNow);
+    const txResult = runImmediateTransaction(db, () => {
+      const gen = generateTransactionReference(db, {
+        branchId: seed.branch1Id,
+        now: () => createdNow,
+      });
+      return insertTransaction(db, gen, {
+        branchId: seed.branch1Id,
+        idempotencyKey: crypto.randomUUID(),
+        doctorId: seed.docB1ActiveId,
+        amount: 300,
+        patientSource: "clinic",
+        clinicRateBp: 3000,
+        platformRateBp: 0,
+        paymentMethod: "cash",
+        createdBy: seed.recB1Id,
+      });
+    });
+
+    // Bypass mode: override only the fresh tx read inside runImmediateTransaction so SQLite triggers fire
+    let spoofCreatedAtAsEarly = false;
+    let spoofVoidedAtAsNull = false;
+
+    const proxiedDb = new Proxy(db, {
+      get(target, prop, receiver) {
+        if (prop === "prepare") {
+          return (sql: string) => {
+            const stmt = target.prepare(sql);
+            if (
+              sql.includes("FROM transactions") &&
+              sql.includes("created_at, voided_at") &&
+              sql.includes("WHERE id = ? AND branch_id = ?")
+            ) {
+              return new Proxy(stmt, {
+                get(sTarget, sProp, sReceiver) {
+                  if (sProp === "get") {
+                    return (...args: unknown[]) => {
+                      const row = sTarget.get(...args) as
+                        | {
+                            id: number;
+                            reference: string;
+                            branch_id: number;
+                            created_at: string;
+                            voided_at: string | null;
+                          }
+                        | undefined;
+                      if (!row) {
+                        return row;
+                      }
+                      if (spoofCreatedAtAsEarly) {
+                        spoofCreatedAtAsEarly = false;
+                        return {
+                          ...row,
+                          created_at: "2026-12-03T10:00:00+02:00",
+                        };
+                      }
+                      if (spoofVoidedAtAsNull) {
+                        spoofVoidedAtAsNull = false;
+                        return {
+                          ...row,
+                          voided_at: null,
+                        };
+                      }
+                      return row;
+                    };
+                  }
+                  return Reflect.get(sTarget, sProp, sReceiver);
+                },
+              });
+            }
+            return stmt;
+          };
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+
+    let routerNow = new Date("2026-12-03T12:09:55Z");
+    const warnLogs: string[] = [];
+    const app = express();
+    app.use(express.json());
+    app.use((req, _res, next) => {
+      req.auth = {
+        user: {
+          id: seed.managerId,
+          username: "mgr_tx",
+          fullName: "Manager Tx",
+          role: "manager",
+          defaultBranchId: null,
+          mustChangePassword: false,
+        },
+        session: {
+          id: 1,
+          userId: seed.managerId,
+          createdAt: formatCairoIsoTimestamp(createdNow),
+          lastActivityAt: formatCairoIsoTimestamp(createdNow),
+          idleExpiresAt: formatCairoIsoTimestamp(
+            new Date(createdNow.getTime() + 600_000),
+          ),
+          absoluteExpiresAt: formatCairoIsoTimestamp(
+            new Date(createdNow.getTime() + 600_000),
+          ),
+        },
+        allowedBranches: [
+          { id: seed.branch1Id, code: "BR1", name: "Downtown" },
+        ],
+        allowedBranchIds: new Set([seed.branch1Id]),
+      };
+      next();
+    });
+    app.use(
+      "/api/transactions",
+      createTransactionsRouter({
+        db: proxiedDb,
+        now: () => routerNow,
+        logWarn: (line) => warnLogs.push(line),
+      }),
+    );
+    app.use(createErrorHandler());
+    const server = await startTestServer(app);
+    runningServers.push(server);
+
+    // 1. Trigger backstop for earlier voided_at -> 409 VOID_CLOCK_CONFLICT (never 500, no raw SQLite message, no audit)
+    spoofCreatedAtAsEarly = true;
+    const clockTriggerRes = await apiJson<ErrorResponseBody>(
+      server.baseUrl,
+      "POST",
+      `/api/transactions/${txResult.id}/void`,
+      null,
+      { branchId: seed.branch1Id, reason: "Bypass check clock backstop" },
+    );
+    expect(clockTriggerRes.status).toBe(409);
+    expect(clockTriggerRes.body.error.code).toBe("VOID_CLOCK_CONFLICT");
+    expect(clockTriggerRes.body.error.details).toBeUndefined();
+    expect(clockTriggerRes.body.error.message).not.toContain("voided_at");
+    expect(warnLogs).toEqual(["WARN code=VOID_CLOCK_CONFLICT gapSeconds=5"]);
+    expect(
+      db
+        .prepare("SELECT COUNT(*) AS c FROM audit_log WHERE action = 'transaction.voided'")
+        .get(),
+    ).toEqual({ c: 0 });
+
+    // Real void succeeds
+    routerNow = new Date("2026-12-03T12:10:05Z");
+    const realVoid = await apiJson<VoidTransactionResponse>(
+      server.baseUrl,
+      "POST",
+      `/api/transactions/${txResult.id}/void`,
+      null,
+      { branchId: seed.branch1Id, reason: "Valid void before re-void test" },
+    );
+    expect(realVoid.status).toBe(200);
+
+    // 2. Trigger backstop for already-voided -> 409 ALREADY_VOIDED (never 500, no details, no new audit)
+    spoofVoidedAtAsNull = true;
+    const alreadyTriggerRes = await apiJson<ErrorResponseBody>(
+      server.baseUrl,
+      "POST",
+      `/api/transactions/${txResult.id}/void`,
+      null,
+      { branchId: seed.branch1Id, reason: "Bypass check re-void backstop" },
+    );
+    expect(alreadyTriggerRes.status).toBe(409);
+    expect(alreadyTriggerRes.body.error.code).toBe("ALREADY_VOIDED");
+    expect(alreadyTriggerRes.body.error.details).toBeUndefined();
+    expect(
+      db
+        .prepare("SELECT COUNT(*) AS c FROM audit_log WHERE action = 'transaction.voided'")
+        .get(),
+    ).toEqual({ c: 1 });
   });
 });

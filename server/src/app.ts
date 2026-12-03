@@ -43,6 +43,7 @@ export interface CreateAppOptions {
   enableRequestLogging?: boolean;
   logRequest?: (line: string) => void;
   logError?: (line: string) => void;
+  logWarn?: (line: string) => void;
   nodeEnv?: "development" | "test" | "production";
   allowedOrigins?: readonly string[];
   trustProxy?: number;
@@ -230,6 +231,7 @@ export function createApp(
       db,
       now,
       auditWriter: options.auditWriter,
+      logWarn: options.logWarn,
       maxTransactionAmountEgp,
     }),
   );

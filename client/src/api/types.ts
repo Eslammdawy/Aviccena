@@ -155,3 +155,44 @@ export interface UpdateReservationStatusPayload {
   branchId: number;
   status: ReservationStatus;
 }
+
+export type PatientSource = "doctor_referral" | "clinic" | "vezeeta";
+
+export type PaymentMethod = "cash" | "card" | "insurance" | "bank_transfer";
+
+export type BillableReservationStatus = "booked" | "completed" | "no_show";
+
+export interface Transaction {
+  id: number;
+  reference: string;
+  branchId: number;
+  doctorId: number;
+  reservationId: number | null;
+  businessDate: string;
+  amount: number;
+  clinicAmount: number;
+  platformAmount: number;
+  doctorAmount: number;
+  clinicRateBp: number;
+  platformRateBp: number;
+  doctorRateBp: number;
+  patientSource: PatientSource;
+  paymentMethod: PaymentMethod;
+  createdAt: string;
+  reservationStatus: BillableReservationStatus | null;
+  reservationDate: string | null;
+}
+
+export interface CreateTransactionResponse {
+  transaction: Transaction;
+}
+
+export interface VoidedTransaction {
+  id: number;
+  reference: string;
+  voidedAt: string;
+}
+
+export interface VoidTransactionResponse {
+  transaction: VoidedTransaction;
+}

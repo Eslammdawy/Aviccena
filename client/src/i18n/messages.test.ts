@@ -1,0 +1,183 @@
+import { describe, expect, it } from "vitest";
+import { mapApiErrorToMessage, messages } from "./messages";
+
+describe("client API error messages", () => {
+  it("maps Step 4.1 and Step 4.2 transaction error codes without placeholders or leaks", () => {
+    const alreadyVoidedMsg = mapApiErrorToMessage({
+      code: "ALREADY_VOIDED",
+      serverMessage: "Raw server detail should never appear",
+      isNetworkError: false,
+    });
+    expect(alreadyVoidedMsg).toBe(messages.errors.ALREADY_VOIDED);
+    expect(alreadyVoidedMsg).toBe("This bill has already been voided.");
+
+    const voidClockConflictMsg = mapApiErrorToMessage({
+      code: "VOID_CLOCK_CONFLICT",
+      serverMessage: "Transaction voided_at cannot be earlier than created_at",
+      isNetworkError: false,
+    });
+    expect(voidClockConflictMsg).toBe(messages.errors.VOID_CLOCK_CONFLICT);
+    expect(voidClockConflictMsg).toBe(
+      "The bill could not be voided right now. Please try again in a moment.",
+    );
+    expect(voidClockConflictMsg.toLowerCase()).not.toContain("clock");
+    expect(voidClockConflictMsg.toLowerCase()).not.toContain("sqlite");
+    expect(voidClockConflictMsg).not.toContain("voided_at");
+
+    const idempotencyMsg = mapApiErrorToMessage({
+      code: "IDEMPOTENCY_KEY_REUSED",
+      serverMessage: "550e8400-e29b-41d4-a716-446655440000",
+      isNetworkError: false,
+    });
+    expect(idempotencyMsg).toBe(messages.errors.IDEMPOTENCY_KEY_REUSED);
+    expect(idempotencyMsg).not.toContain("550e8400");
+
+    expect(
+      mapApiErrorToMessage({
+        code: "RESERVATION_CANCELLED",
+        serverMessage: "Cannot record a payment for a cancelled reservation",
+        isNetworkError: false,
+      }),
+    ).toBe(messages.errors.RESERVATION_CANCELLED);
+
+    expect(
+      mapApiErrorToMessage({
+        code: "DOCTOR_NOT_FOUND",
+        serverMessage: "Doctor not found in this branch",
+        isNetworkError: false,
+      }),
+    ).toBe(messages.errors.DOCTOR_NOT_FOUND);
+
+    expect(
+      mapApiErrorToMessage({
+        code: "DOCTOR_INACTIVE",
+        serverMessage: "Doctor is inactive",
+        isNetworkError: false,
+      }),
+    ).toBe(messages.errors.DOCTOR_INACTIVE);
+  });
+
+  it("formats RESERVATION_ALREADY_BILLED using existingTransactionCount only as a positive safe integer", () => {
+    const countOne = mapApiErrorToMessage({
+      code: "RESERVATION_ALREADY_BILLED",
+      serverMessage: "BR1-INV-2026-0001 Secret Patient",
+      details: { existingTransactionCount: 1 },
+      isNetworkError: false,
+    });
+    expect(countOne).toBe(messages.errors.reservationAlreadyBilledWithCount(1));
+    expect(countOne).toContain("1 active bill");
+    expect(countOne).not.toContain("BR1-INV-");
+    expect(countOne).not.toContain("Secret Patient");
+
+    const countThree = mapApiErrorToMessage({
+      code: "RESERVATION_ALREADY_BILLED",
+      serverMessage: "ignored",
+      details: { existingTransactionCount: 3 },
+      isNetworkError: false,
+    });
+    expect(countThree).toBe(messages.errors.reservationAlreadyBilledWithCount(3));
+    expect(countThree).toContain("3 active bills");
+
+    for (const invalidDetails of [
+      undefined,
+      null,
+      {},
+      { existingTransactionCount: 0 },
+      { existingTransactionCount: -2 },
+      { existingTransactionCount: 1.5 },
+      { existingTransactionCount: Number.NaN },
+      { existingTransactionCount: "2" },
+      { existingTransactionCount: { count: 2 } },
+      { existingTransactionCount: "Secret Patient" },
+    ]) {
+      expect(
+        mapApiErrorToMessage({
+          code: "RESERVATION_ALREADY_BILLED",
+          serverMessage: "ignored",
+          details: invalidDetails,
+          isNetworkError: false,
+        }),
+      ).toBe(messages.errors.RESERVATION_ALREADY_BILLED);
+    }
+  });
+
+  it("maps doctor mismatch and void-reason VALIDATION_ERROR messages without returning raw server text or placeholders", () => {
+    expect(
+      mapApiErrorToMessage({
+        code: "VALIDATION_ERROR",
+        serverMessage: "Request validation failed",
+        details: {
+          formErrors: [],
+          fieldErrors: {
+            doctorId: ["Selected doctor does not match the reservation"],
+          },
+        },
+        isNetworkError: false,
+      }),
+    ).toBe("Selected doctor does not match the reservation.");
+
+    const voidValidationSamples: Array<[string, string]> = [
+      ["Void reason is required", "Void reason is required."],
+      [
+        "Void reason must be between 5 and 200 characters",
+        "Void reason must be between 5 and 200 characters.",
+      ],
+      [
+        "Void reason cannot contain control characters, tabs, or line breaks",
+        "Void reason cannot contain control characters, tabs, or line breaks.",
+      ],
+      [
+        "Void reason cannot contain bidirectional control characters",
+        "Void reason cannot contain directional control characters.",
+      ],
+      [
+        "Void reason cannot contain zero-width characters",
+        "Void reason cannot contain invisible characters.",
+      ],
+      [
+        "Void reason must describe the reason in Arabic or English words",
+        "Describe the reason in Arabic or English words.",
+      ],
+      [
+        "Describe the reason in words, without phone numbers",
+        "Describe the reason in words, without phone numbers.",
+      ],
+    ];
+
+    for (const [serverFieldMsg, expectedClientMsg] of voidValidationSamples) {
+      expect(
+        mapApiErrorToMessage({
+          code: "VALIDATION_ERROR",
+          serverMessage: "Request validation failed",
+          details: {
+            formErrors: [],
+            fieldErrors: {
+              reason: [serverFieldMsg],
+            },
+          },
+          isNetworkError: false,
+        }),
+      ).toBe(expectedClientMsg);
+    }
+
+    // Unmapped server detail or prototype key never leaks
+    expect(
+      mapApiErrorToMessage({
+        code: "VALIDATION_ERROR",
+        serverMessage: "toString",
+        details: {
+          fieldErrors: {
+            reason: ["Unmapped raw server string containing Secret Patient"],
+          },
+        },
+        isNetworkError: false,
+      }),
+    ).toBe(messages.errors.VALIDATION_ERROR);
+
+    for (const value of Object.values(messages.errors)) {
+      if (typeof value === "string") {
+        expect(value).not.toMatch(/TODO|TBD|\{\{.*\}\}/);
+      }
+    }
+  });
+});

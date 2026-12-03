@@ -2,6 +2,7 @@ export interface ApiErrorInfo {
   code: string;
   serverMessage: string;
   retryAfterSeconds?: number;
+  details?: unknown;
   isNetworkError: boolean;
 }
 
@@ -110,6 +111,24 @@ const VALIDATION_MESSAGE_MAP: Readonly<Record<string, string>> = {
   "Date must be a valid calendar date": "Enter a valid calendar date.",
   "Time must be in 24-hour HH:MM format (00:00-23:59)":
     "Enter a valid 24-hour time (HH:MM).",
+  "Selected doctor does not match the reservation":
+    "Selected doctor does not match the reservation.",
+  "Void reason is required": "Void reason is required.",
+  "Void reason must be a string": "Void reason must be text.",
+  "Void reason contains invalid Unicode characters":
+    "Void reason contains invalid characters.",
+  "Void reason cannot contain control characters, tabs, or line breaks":
+    "Void reason cannot contain control characters, tabs, or line breaks.",
+  "Void reason cannot contain bidirectional control characters":
+    "Void reason cannot contain directional control characters.",
+  "Void reason cannot contain zero-width characters":
+    "Void reason cannot contain invisible characters.",
+  "Void reason must be between 5 and 200 characters":
+    "Void reason must be between 5 and 200 characters.",
+  "Void reason must describe the reason in Arabic or English words":
+    "Describe the reason in Arabic or English words.",
+  "Describe the reason in words, without phone numbers":
+    "Describe the reason in words, without phone numbers.",
 };
 
 export const messages = {
@@ -492,6 +511,17 @@ export const messages = {
       "Cannot cancel a reservation that has an active payment.",
     RESERVATION_CANCELLED:
       "Cannot record a payment for a cancelled reservation.",
+    RESERVATION_ALREADY_BILLED:
+      "This visit already has an active bill. Please confirm before adding another.",
+    reservationAlreadyBilledWithCount: (count: number) =>
+      count === 1
+        ? "This visit already has 1 active bill. Please confirm before adding another."
+        : `This visit already has ${count} active bills. Please confirm before adding another.`,
+    IDEMPOTENCY_KEY_REUSED:
+      "This bill could not be submitted. Please start a new bill.",
+    ALREADY_VOIDED: "This bill has already been voided.",
+    VOID_CLOCK_CONFLICT:
+      "The bill could not be voided right now. Please try again in a moment.",
     NOT_FOUND: "The requested item or branch was not found.",
     SERVICE_UNAVAILABLE:
       "Authentication service is temporarily busy. Please try again.",
@@ -505,6 +535,49 @@ export const messages = {
     UNKNOWN_ERROR: "Something went wrong. Please try again.",
   },
 } as const;
+
+export function extractExistingTransactionCount(
+  details: unknown,
+): number | null {
+  if (typeof details !== "object" || details === null || Array.isArray(details)) {
+    return null;
+  }
+  const raw = (details as { existingTransactionCount?: unknown })
+    .existingTransactionCount;
+  return typeof raw === "number" && Number.isSafeInteger(raw) && raw > 0
+    ? raw
+    : null;
+}
+
+function mapFieldValidationMessage(details: unknown): string | null {
+  if (typeof details !== "object" || details === null || Array.isArray(details)) {
+    return null;
+  }
+  const fieldErrors = (details as { fieldErrors?: unknown }).fieldErrors;
+  if (
+    typeof fieldErrors !== "object" ||
+    fieldErrors === null ||
+    Array.isArray(fieldErrors)
+  ) {
+    return null;
+  }
+
+  for (const value of Object.values(fieldErrors as Record<string, unknown>)) {
+    if (!Array.isArray(value)) {
+      continue;
+    }
+    for (const item of value) {
+      if (
+        typeof item === "string" &&
+        Object.prototype.hasOwnProperty.call(VALIDATION_MESSAGE_MAP, item)
+      ) {
+        return VALIDATION_MESSAGE_MAP[item] ?? null;
+      }
+    }
+  }
+
+  return null;
+}
 
 export function mapApiErrorToMessage(error: ApiErrorInfo): string {
   if (error.isNetworkError || error.code === "NETWORK_ERROR") {
@@ -563,6 +636,18 @@ export function mapApiErrorToMessage(error: ApiErrorInfo): string {
       return messages.errors.RESERVATION_HAS_PAYMENT;
     case "RESERVATION_CANCELLED":
       return messages.errors.RESERVATION_CANCELLED;
+    case "RESERVATION_ALREADY_BILLED": {
+      const count = extractExistingTransactionCount(error.details);
+      return count !== null
+        ? messages.errors.reservationAlreadyBilledWithCount(count)
+        : messages.errors.RESERVATION_ALREADY_BILLED;
+    }
+    case "IDEMPOTENCY_KEY_REUSED":
+      return messages.errors.IDEMPOTENCY_KEY_REUSED;
+    case "ALREADY_VOIDED":
+      return messages.errors.ALREADY_VOIDED;
+    case "VOID_CLOCK_CONFLICT":
+      return messages.errors.VOID_CLOCK_CONFLICT;
     case "NOT_FOUND":
       return messages.errors.NOT_FOUND;
     case "SERVICE_UNAVAILABLE":
@@ -570,8 +655,17 @@ export function mapApiErrorToMessage(error: ApiErrorInfo): string {
     case "INVALID_ORIGIN":
       return messages.errors.INVALID_ORIGIN;
     case "VALIDATION_ERROR": {
-      const mapped = VALIDATION_MESSAGE_MAP[error.serverMessage];
-      return mapped ?? messages.errors.VALIDATION_ERROR;
+      const mapped = Object.prototype.hasOwnProperty.call(
+        VALIDATION_MESSAGE_MAP,
+        error.serverMessage,
+      )
+        ? VALIDATION_MESSAGE_MAP[error.serverMessage]
+        : undefined;
+      return (
+        mapped ??
+        mapFieldValidationMessage(error.details) ??
+        messages.errors.VALIDATION_ERROR
+      );
     }
     case "INVALID_JSON":
       return messages.errors.INVALID_JSON;
