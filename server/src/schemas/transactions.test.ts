@@ -1,10 +1,18 @@
 import { describe, expect, it } from "vitest";
 import {
+  countInclusiveCalendarDays,
   createTransactionRequestSchema,
+  DEFAULT_TRANSACTIONS_LIST_LIMIT,
   idempotencyKeySchema,
+  listTransactionsQuerySchema,
+  MAX_TRANSACTIONS_DATE_RANGE_DAYS,
+  MAX_TRANSACTIONS_LIST_LIMIT,
   MAX_VOID_REASON_CODE_POINTS,
   MIN_VOID_REASON_CODE_POINTS,
+  PAYMENT_METHODS,
   serializeTransaction,
+  serializeTransactionListItem,
+  serializeTransactionsSummary,
   serializeVoidedTransaction,
   voidReasonSchema,
   voidTransactionRequestSchema,
@@ -428,6 +436,282 @@ describe("transaction schemas and serializer", () => {
         reference: "BR1-INV-2026-0007",
         voidedAt: "2026-12-03T16:10:00+02:00",
       },
+    });
+  });
+
+  it("validates listTransactionsQuerySchema defaults, ranges, 31-day inclusive limit, and rejects bad/duplicate/unknown params", () => {
+    expect(DEFAULT_TRANSACTIONS_LIST_LIMIT).toBe(100);
+    expect(MAX_TRANSACTIONS_LIST_LIMIT).toBe(200);
+    expect(MAX_TRANSACTIONS_DATE_RANGE_DAYS).toBe(31);
+
+    // Defaults
+    expect(listTransactionsQuerySchema.parse({ branchId: "1" })).toEqual({
+      branchId: 1,
+      includeVoided: false,
+      limit: 100,
+    });
+
+    // Full valid query with single date
+    expect(
+      listTransactionsQuerySchema.parse({
+        branchId: "2",
+        date: "2026-12-03",
+        doctorId: "5",
+        paymentMethod: "bank_transfer",
+        includeVoided: "true",
+        limit: "200",
+        beforeId: "99",
+      }),
+    ).toEqual({
+      branchId: 2,
+      date: "2026-12-03",
+      doctorId: 5,
+      paymentMethod: "bank_transfer",
+      includeVoided: true,
+      limit: 200,
+      beforeId: 99,
+    });
+
+    // Valid ranges including 1-day and exact 31-inclusive-day boundaries (across month/DST)
+    expect(countInclusiveCalendarDays("2026-01-01", "2026-01-31")).toBe(31);
+    expect(countInclusiveCalendarDays("2026-02-01", "2026-03-03")).toBe(31);
+    expect(countInclusiveCalendarDays("2026-04-01", "2026-05-01")).toBe(31);
+    expect(
+      listTransactionsQuerySchema.parse({
+        branchId: "1",
+        fromDate: "2026-01-01",
+        toDate: "2026-01-31",
+      }),
+    ).toEqual({
+      branchId: 1,
+      fromDate: "2026-01-01",
+      toDate: "2026-01-31",
+      includeVoided: false,
+      limit: 100,
+    });
+    expect(
+      listTransactionsQuerySchema.safeParse({
+        branchId: "1",
+        fromDate: "2026-02-01",
+        toDate: "2026-03-03",
+      }).success,
+    ).toBe(true);
+    expect(
+      listTransactionsQuerySchema.safeParse({
+        branchId: "1",
+        fromDate: "2026-12-03",
+        toDate: "2026-12-03",
+      }).success,
+    ).toBe(true);
+
+    // Invalid combinations and values
+    const invalidQueries: unknown[] = [
+      {}, // missing branchId
+      { branchId: "1", date: "2026-12-03", fromDate: "2026-12-01", toDate: "2026-12-03" }, // date + range
+      { branchId: "1", date: "2026-12-03", fromDate: "2026-12-01" }, // date + fromDate
+      { branchId: "1", date: "2026-12-03", toDate: "2026-12-03" }, // date + toDate
+      { branchId: "1", fromDate: "2026-12-01" }, // missing toDate
+      { branchId: "1", toDate: "2026-12-03" }, // missing fromDate
+      { branchId: "1", fromDate: "2026-12-05", toDate: "2026-12-03" }, // reversed
+      { branchId: "1", fromDate: "2026-01-01", toDate: "2026-02-01" }, // 32 days
+      { branchId: "1", fromDate: "2026-02-01", toDate: "2026-03-04" }, // 32 days
+      { branchId: "1", date: "2026-02-29" }, // non-leap date
+      { branchId: "1", date: "2026-12-3" }, // non-canonical date
+      { branchId: "1", limit: "0" },
+      { branchId: "1", limit: "201" },
+      { branchId: "1", limit: "010" },
+      { branchId: "1", limit: "-5" },
+      { branchId: "1", limit: "1.5" },
+      { branchId: "1", includeVoided: "1" },
+      { branchId: "1", includeVoided: "TRUE" },
+      { branchId: "1", paymentMethod: "wire" },
+      { branchId: "1", doctorId: "0" },
+      { branchId: "1", beforeId: "0" },
+      { branchId: ["1", "2"] }, // duplicate param
+      { branchId: "1", date: ["2026-12-01", "2026-12-02"] },
+      { branchId: "1", limit: ["10", "20"] },
+      { branchId: "1", unknownParam: "abc" },
+    ];
+
+    for (const bad of invalidQueries) {
+      expect(
+        listTransactionsQuerySchema.safeParse(bad).success,
+        `expected rejection for ${JSON.stringify(bad)}`,
+      ).toBe(false);
+    }
+  });
+
+  it("serializes transaction list items with exact role key sets and strips sensitive fields", () => {
+    const baseRowWithExtras = {
+      id: 77,
+      reference: "BR1-INV-2026-0010",
+      branch_id: 1,
+      doctor_id: 3,
+      reservation_id: 12,
+      reservation_reference: "BR1-2026-0004",
+      business_date: "2026-12-03",
+      amount: 500,
+      clinic_amount: 150,
+      platform_amount: 25,
+      doctor_amount: 325,
+      clinic_rate_bp: 3000,
+      platform_rate_bp: 500,
+      doctor_rate_bp: 6500,
+      patient_source: "vezeeta" as const,
+      payment_method: "card" as const,
+      created_at: "2026-12-03T11:00:00+02:00",
+      voided_at: "2026-12-03T12:00:00+02:00",
+      void_reason: "Entered duplicate charge",
+      // Sensitive / forbidden columns that must never leak:
+      idempotency_key: validUuidLower,
+      created_by: 99,
+      voided_by: 5,
+      patient_name: "Secret Patient",
+      phone: "01012345678",
+      room: "Room 301",
+    };
+
+    const receptionistDto = serializeTransactionListItem(baseRowWithExtras, {
+      includeVoidReason: false,
+    });
+    expect(Object.keys(receptionistDto).sort()).toEqual([
+      "amount",
+      "branchId",
+      "businessDate",
+      "clinicAmount",
+      "clinicRateBp",
+      "createdAt",
+      "doctorAmount",
+      "doctorId",
+      "doctorRateBp",
+      "id",
+      "patientSource",
+      "paymentMethod",
+      "platformAmount",
+      "platformRateBp",
+      "reference",
+      "reservationId",
+      "reservationReference",
+      "voided",
+      "voidedAt",
+    ]);
+    expect("voidReason" in receptionistDto).toBe(false);
+    expect(receptionistDto.voided).toBe(true);
+    expect(receptionistDto.voidedAt).toBe("2026-12-03T12:00:00+02:00");
+    expect(receptionistDto.reservationReference).toBe("BR1-2026-0004");
+
+    const managerDto = serializeTransactionListItem(
+      {
+        ...baseRowWithExtras,
+        reservation_id: null,
+        reservation_reference: "SHOULD-BE-IGNORED-WHEN-RESERVATION-ID-NULL",
+        voided_at: null,
+        void_reason: null,
+      },
+      { includeVoidReason: true },
+    );
+    expect(Object.keys(managerDto).sort()).toEqual([
+      "amount",
+      "branchId",
+      "businessDate",
+      "clinicAmount",
+      "clinicRateBp",
+      "createdAt",
+      "doctorAmount",
+      "doctorId",
+      "doctorRateBp",
+      "id",
+      "patientSource",
+      "paymentMethod",
+      "platformAmount",
+      "platformRateBp",
+      "reference",
+      "reservationId",
+      "reservationReference",
+      "voidReason",
+      "voided",
+      "voidedAt",
+    ]);
+    expect(managerDto.voided).toBe(false);
+    expect(managerDto.voidedAt).toBeNull();
+    expect(managerDto.voidReason).toBeNull();
+    expect(managerDto.reservationId).toBeNull();
+    expect(managerDto.reservationReference).toBeNull();
+
+    const serializedText = JSON.stringify({ receptionistDto, managerDto });
+    expect(serializedText).not.toContain(validUuidLower);
+    expect(serializedText).not.toContain("Secret Patient");
+    expect(serializedText).not.toContain("01012345678");
+    expect(serializedText).not.toContain("Room 301");
+    expect(serializedText).not.toContain("created_by");
+    expect(serializedText).not.toContain("createdBy");
+    expect(serializedText).not.toContain("voidedBy");
+  });
+
+  it("serializes transactions summary with canonical payment-method key order and explicit appliedFilters", () => {
+    const summary = serializeTransactionsSummary(
+      {
+        bill_count: 2,
+        total_amount: 800,
+        clinic_amount: 240,
+        platform_amount: 40,
+        doctor_amount: 520,
+        voided_count: 1,
+        voided_amount: 300,
+        cash_bill_count: 1,
+        cash_total_amount: 500,
+        cash_clinic_amount: 150,
+        cash_platform_amount: 0,
+        cash_doctor_amount: 350,
+        card_bill_count: 1,
+        card_total_amount: 300,
+        card_clinic_amount: 90,
+        card_platform_amount: 40,
+        card_doctor_amount: 170,
+        insurance_bill_count: 0,
+        insurance_total_amount: 0,
+        insurance_clinic_amount: 0,
+        insurance_platform_amount: 0,
+        insurance_doctor_amount: 0,
+        bank_transfer_bill_count: 0,
+        bank_transfer_total_amount: 0,
+        bank_transfer_clinic_amount: 0,
+        bank_transfer_platform_amount: 0,
+        bank_transfer_doctor_amount: 0,
+      },
+      [
+        {
+          doctor_id: 2,
+          doctor_name: "Dr. Ahmed Ali",
+          bill_count: 2,
+          total_amount: 800,
+          doctor_amount: 520,
+          cash_doctor_amount: 350,
+          card_doctor_amount: 170,
+          insurance_doctor_amount: 0,
+          bank_transfer_doctor_amount: 0,
+        },
+      ],
+      { doctorId: 2, paymentMethod: null },
+    );
+
+    expect(Object.keys(summary.byPaymentMethod)).toEqual([...PAYMENT_METHODS]);
+    for (const method of PAYMENT_METHODS) {
+      expect(Object.keys(summary.byPaymentMethod[method]).sort()).toEqual([
+        "billCount",
+        "clinicAmount",
+        "doctorAmount",
+        "platformAmount",
+        "totalAmount",
+      ]);
+    }
+    expect(summary.byDoctor).toHaveLength(1);
+    expect(Object.keys(summary.byDoctor[0]!.doctorAmountByMethod)).toEqual([
+      ...PAYMENT_METHODS,
+    ]);
+    expect(summary.appliedFilters).toEqual({
+      doctorId: 2,
+      paymentMethod: null,
     });
   });
 });

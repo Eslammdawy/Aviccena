@@ -23,21 +23,37 @@ import { AppError, createAuthDenialError } from "../middleware/errorHandler.js";
 import { emptyQuerySchema } from "../schemas/domain.js";
 import {
   createTransactionRequestSchema,
+  listTransactionsQuerySchema,
   serializeTransaction,
+  serializeTransactionListItem,
+  serializeTransactionsSummary,
   serializeVoidedTransaction,
   voidTransactionRequestSchema,
   type BillableReservationStatus,
   type CreateTransactionRequest,
   type CreateTransactionResponse,
+  type DoctorAmountByMethodDto,
+  type DoctorSummaryDto,
+  type ListTransactionsResponse,
+  type ManagerTransactionListItemDto,
   type PatientSource,
   type PaymentMethod,
+  type PaymentMethodSummaryDto,
+  type ReceptionistTransactionListItemDto,
+  type SerializableDoctorSummaryRow,
+  type SerializableTransactionListRow,
   type SerializableTransactionReservationRow,
   type SerializableTransactionRow,
+  type SerializableTransactionsSummaryRow,
   type TransactionDto,
+  type TransactionListItemDto,
+  type TransactionsSummaryAppliedFiltersDto,
+  type TransactionsSummaryDto,
   type VoidedTransactionDto,
   type VoidTransactionResponse,
 } from "../schemas/transactions.js";
 import {
+  formatCairoDate,
   getCairoInstant,
   parseIsoTimestampInstantMs,
 } from "../utils/time.js";
@@ -45,13 +61,27 @@ import {
 export type {
   BillableReservationStatus,
   CreateTransactionResponse,
+  DoctorAmountByMethodDto,
+  DoctorSummaryDto,
+  ListTransactionsResponse,
+  ManagerTransactionListItemDto,
   PatientSource,
   PaymentMethod,
+  PaymentMethodSummaryDto,
+  ReceptionistTransactionListItemDto,
   TransactionDto,
+  TransactionListItemDto,
+  TransactionsSummaryAppliedFiltersDto,
+  TransactionsSummaryDto,
   VoidedTransactionDto,
   VoidTransactionResponse,
 };
-export { serializeTransaction, serializeVoidedTransaction };
+export {
+  serializeTransaction,
+  serializeTransactionListItem,
+  serializeTransactionsSummary,
+  serializeVoidedTransaction,
+};
 
 interface TransactionIdempotencyRow extends SerializableTransactionRow {
   readonly created_by: number;
@@ -288,6 +318,209 @@ export function createTransactionsRouter(deps: TransactionsRouterDeps): Router {
     res.setHeader("Cache-Control", "no-store");
     next();
   });
+
+  router.get(
+    "/",
+    requireRole("receptionist", "manager"),
+    requireBranchAccess({ source: "query", field: "branchId" }),
+    (req, res, next) => {
+      try {
+        if (!req.auth || req.auth.branchId === undefined) {
+          next(
+            createAuthDenialError(
+              401,
+              "UNAUTHENTICATED",
+              AUTH_DENIAL_MESSAGES.UNAUTHENTICATED,
+            ),
+          );
+          return;
+        }
+
+        const parsedQuery = listTransactionsQuerySchema.safeParse(req.query);
+        if (!parsedQuery.success) {
+          next(parsedQuery.error);
+          return;
+        }
+
+        const query = parsedQuery.data;
+        const branchId = req.auth.branchId;
+        const userRole = req.auth.user.role;
+        const todayCairo = formatCairoDate(now());
+
+        if (userRole === "receptionist") {
+          if (
+            query.fromDate !== undefined ||
+            query.toDate !== undefined ||
+            (query.date !== undefined && query.date !== todayCairo) ||
+            query.includeVoided
+          ) {
+            next(
+              createAuthDenialError(
+                403,
+                "FORBIDDEN",
+                AUTH_DENIAL_MESSAGES.FORBIDDEN,
+              ),
+            );
+            return;
+          }
+        }
+
+        const baseClauses: string[] = ["t.branch_id = ?"];
+        const baseParams: Array<number | string> = [branchId];
+
+        if (query.fromDate !== undefined && query.toDate !== undefined) {
+          baseClauses.push("t.business_date >= ? AND t.business_date <= ?");
+          baseParams.push(query.fromDate, query.toDate);
+        } else {
+          baseClauses.push("t.business_date = ?");
+          baseParams.push(query.date ?? todayCairo);
+        }
+
+        if (query.doctorId !== undefined) {
+          baseClauses.push("t.doctor_id = ?");
+          baseParams.push(query.doctorId);
+        }
+
+        if (query.paymentMethod !== undefined) {
+          baseClauses.push("t.payment_method = ?");
+          baseParams.push(query.paymentMethod);
+        }
+
+        const baseWhereSql = baseClauses.join(" AND ");
+        const listClauses = [...baseClauses];
+        const listParams = [...baseParams];
+
+        if (!query.includeVoided) {
+          listClauses.push("t.voided_at IS NULL");
+        }
+
+        if (query.beforeId !== undefined) {
+          listClauses.push("t.id < ?");
+          listParams.push(query.beforeId);
+        }
+
+        const listWhereSql = listClauses.join(" AND ");
+        const fetchLimit = query.limit + 1;
+
+        const { pageRows, overallRow, byDoctorRows } = deps.db.transaction(
+          () => {
+            const pageRows = deps.db
+              .prepare(
+                `SELECT
+                   t.id,
+                   t.reference,
+                   t.branch_id,
+                   t.doctor_id,
+                   t.reservation_id,
+                   r.reference AS reservation_reference,
+                   t.business_date,
+                   t.amount,
+                   t.clinic_amount,
+                   t.platform_amount,
+                   t.doctor_amount,
+                   t.clinic_rate_bp,
+                   t.platform_rate_bp,
+                   t.doctor_rate_bp,
+                   t.patient_source,
+                   t.payment_method,
+                   t.created_at,
+                   t.voided_at,
+                   t.void_reason
+                 FROM transactions t
+                 LEFT JOIN reservations r
+                   ON r.id = t.reservation_id AND r.branch_id = t.branch_id
+                 WHERE ${listWhereSql}
+                 ORDER BY t.id DESC
+                 LIMIT ?`,
+              )
+              .all(...listParams, fetchLimit) as SerializableTransactionListRow[];
+
+            const overallRow = deps.db
+              .prepare(
+                `SELECT
+                   COALESCE(SUM(CASE WHEN t.voided_at IS NULL THEN 1 ELSE 0 END), 0) AS bill_count,
+                   COALESCE(SUM(CASE WHEN t.voided_at IS NULL THEN t.amount ELSE 0 END), 0) AS total_amount,
+                   COALESCE(SUM(CASE WHEN t.voided_at IS NULL THEN t.clinic_amount ELSE 0 END), 0) AS clinic_amount,
+                   COALESCE(SUM(CASE WHEN t.voided_at IS NULL THEN t.platform_amount ELSE 0 END), 0) AS platform_amount,
+                   COALESCE(SUM(CASE WHEN t.voided_at IS NULL THEN t.doctor_amount ELSE 0 END), 0) AS doctor_amount,
+                   COALESCE(SUM(CASE WHEN t.voided_at IS NOT NULL THEN 1 ELSE 0 END), 0) AS voided_count,
+                   COALESCE(SUM(CASE WHEN t.voided_at IS NOT NULL THEN t.amount ELSE 0 END), 0) AS voided_amount,
+                   COALESCE(SUM(CASE WHEN t.voided_at IS NULL AND t.payment_method = 'cash' THEN 1 ELSE 0 END), 0) AS cash_bill_count,
+                   COALESCE(SUM(CASE WHEN t.voided_at IS NULL AND t.payment_method = 'cash' THEN t.amount ELSE 0 END), 0) AS cash_total_amount,
+                   COALESCE(SUM(CASE WHEN t.voided_at IS NULL AND t.payment_method = 'cash' THEN t.clinic_amount ELSE 0 END), 0) AS cash_clinic_amount,
+                   COALESCE(SUM(CASE WHEN t.voided_at IS NULL AND t.payment_method = 'cash' THEN t.platform_amount ELSE 0 END), 0) AS cash_platform_amount,
+                   COALESCE(SUM(CASE WHEN t.voided_at IS NULL AND t.payment_method = 'cash' THEN t.doctor_amount ELSE 0 END), 0) AS cash_doctor_amount,
+                   COALESCE(SUM(CASE WHEN t.voided_at IS NULL AND t.payment_method = 'card' THEN 1 ELSE 0 END), 0) AS card_bill_count,
+                   COALESCE(SUM(CASE WHEN t.voided_at IS NULL AND t.payment_method = 'card' THEN t.amount ELSE 0 END), 0) AS card_total_amount,
+                   COALESCE(SUM(CASE WHEN t.voided_at IS NULL AND t.payment_method = 'card' THEN t.clinic_amount ELSE 0 END), 0) AS card_clinic_amount,
+                   COALESCE(SUM(CASE WHEN t.voided_at IS NULL AND t.payment_method = 'card' THEN t.platform_amount ELSE 0 END), 0) AS card_platform_amount,
+                   COALESCE(SUM(CASE WHEN t.voided_at IS NULL AND t.payment_method = 'card' THEN t.doctor_amount ELSE 0 END), 0) AS card_doctor_amount,
+                   COALESCE(SUM(CASE WHEN t.voided_at IS NULL AND t.payment_method = 'insurance' THEN 1 ELSE 0 END), 0) AS insurance_bill_count,
+                   COALESCE(SUM(CASE WHEN t.voided_at IS NULL AND t.payment_method = 'insurance' THEN t.amount ELSE 0 END), 0) AS insurance_total_amount,
+                   COALESCE(SUM(CASE WHEN t.voided_at IS NULL AND t.payment_method = 'insurance' THEN t.clinic_amount ELSE 0 END), 0) AS insurance_clinic_amount,
+                   COALESCE(SUM(CASE WHEN t.voided_at IS NULL AND t.payment_method = 'insurance' THEN t.platform_amount ELSE 0 END), 0) AS insurance_platform_amount,
+                   COALESCE(SUM(CASE WHEN t.voided_at IS NULL AND t.payment_method = 'insurance' THEN t.doctor_amount ELSE 0 END), 0) AS insurance_doctor_amount,
+                   COALESCE(SUM(CASE WHEN t.voided_at IS NULL AND t.payment_method = 'bank_transfer' THEN 1 ELSE 0 END), 0) AS bank_transfer_bill_count,
+                   COALESCE(SUM(CASE WHEN t.voided_at IS NULL AND t.payment_method = 'bank_transfer' THEN t.amount ELSE 0 END), 0) AS bank_transfer_total_amount,
+                   COALESCE(SUM(CASE WHEN t.voided_at IS NULL AND t.payment_method = 'bank_transfer' THEN t.clinic_amount ELSE 0 END), 0) AS bank_transfer_clinic_amount,
+                   COALESCE(SUM(CASE WHEN t.voided_at IS NULL AND t.payment_method = 'bank_transfer' THEN t.platform_amount ELSE 0 END), 0) AS bank_transfer_platform_amount,
+                   COALESCE(SUM(CASE WHEN t.voided_at IS NULL AND t.payment_method = 'bank_transfer' THEN t.doctor_amount ELSE 0 END), 0) AS bank_transfer_doctor_amount
+                 FROM transactions t
+                 WHERE ${baseWhereSql}`,
+              )
+              .get(...baseParams) as SerializableTransactionsSummaryRow;
+
+            const byDoctorRows = deps.db
+              .prepare(
+                `SELECT
+                   t.doctor_id AS doctor_id,
+                   d.name AS doctor_name,
+                   COUNT(*) AS bill_count,
+                   COALESCE(SUM(t.amount), 0) AS total_amount,
+                   COALESCE(SUM(t.doctor_amount), 0) AS doctor_amount,
+                   COALESCE(SUM(CASE WHEN t.payment_method = 'cash' THEN t.doctor_amount ELSE 0 END), 0) AS cash_doctor_amount,
+                   COALESCE(SUM(CASE WHEN t.payment_method = 'card' THEN t.doctor_amount ELSE 0 END), 0) AS card_doctor_amount,
+                   COALESCE(SUM(CASE WHEN t.payment_method = 'insurance' THEN t.doctor_amount ELSE 0 END), 0) AS insurance_doctor_amount,
+                   COALESCE(SUM(CASE WHEN t.payment_method = 'bank_transfer' THEN t.doctor_amount ELSE 0 END), 0) AS bank_transfer_doctor_amount
+                 FROM transactions t
+                 INNER JOIN doctors d
+                   ON d.id = t.doctor_id AND d.branch_id = t.branch_id
+                 WHERE ${baseWhereSql} AND t.voided_at IS NULL
+                 GROUP BY t.doctor_id, d.name
+                 ORDER BY d.name COLLATE NOCASE ASC, t.doctor_id ASC`,
+              )
+              .all(...baseParams) as SerializableDoctorSummaryRow[];
+
+            return { pageRows, overallRow, byDoctorRows };
+          },
+        )();
+
+        const hasMore = pageRows.length > query.limit;
+        const trimmedRows = hasMore ? pageRows.slice(0, query.limit) : pageRows;
+        const lastRow = trimmedRows[trimmedRows.length - 1];
+        const nextBeforeId =
+          hasMore && lastRow !== undefined ? lastRow.id : null;
+
+        const includeVoidReason = userRole === "manager";
+        const transactions = trimmedRows.map((row) =>
+          serializeTransactionListItem(row, { includeVoidReason }),
+        );
+        const summary = serializeTransactionsSummary(overallRow, byDoctorRows, {
+          doctorId: query.doctorId ?? null,
+          paymentMethod: query.paymentMethod ?? null,
+        });
+
+        const responseBody: ListTransactionsResponse = {
+          transactions,
+          nextBeforeId,
+          summary,
+        };
+        res.status(200).json(responseBody);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
 
   router.post(
     "/",

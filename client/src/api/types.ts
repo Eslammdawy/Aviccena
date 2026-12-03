@@ -196,3 +196,99 @@ export interface VoidedTransaction {
 export interface VoidTransactionResponse {
   transaction: VoidedTransaction;
 }
+
+export interface ReceptionistTransactionListItem {
+  id: number;
+  reference: string;
+  branchId: number;
+  doctorId: number;
+  reservationId: number | null;
+  reservationReference: string | null;
+  businessDate: string;
+  amount: number;
+  clinicAmount: number;
+  platformAmount: number;
+  doctorAmount: number;
+  clinicRateBp: number;
+  platformRateBp: number;
+  doctorRateBp: number;
+  patientSource: PatientSource;
+  paymentMethod: PaymentMethod;
+  createdAt: string;
+  voided: boolean;
+  voidedAt: string | null;
+}
+
+export interface ManagerTransactionListItem
+  extends ReceptionistTransactionListItem {
+  voidReason: string | null;
+}
+
+export type TransactionListItem =
+  | ReceptionistTransactionListItem
+  | ManagerTransactionListItem;
+
+export interface PaymentMethodSummary {
+  billCount: number;
+  totalAmount: number;
+  clinicAmount: number;
+  platformAmount: number;
+  doctorAmount: number;
+}
+
+export interface DoctorAmountByMethod {
+  cash: number;
+  card: number;
+  insurance: number;
+  bank_transfer: number;
+}
+
+export interface DoctorSummary {
+  doctorId: number;
+  doctorName: string;
+  billCount: number;
+  totalAmount: number;
+  doctorAmount: number;
+  doctorAmountByMethod: DoctorAmountByMethod;
+}
+
+export interface TransactionsSummaryAppliedFilters {
+  doctorId: number | null;
+  paymentMethod: PaymentMethod | null;
+}
+
+export interface TransactionsSummary {
+  billCount: number;
+  totalAmount: number;
+  clinicAmount: number;
+  platformAmount: number;
+  doctorAmount: number;
+  voidedCount: number;
+  voidedAmount: number;
+  byPaymentMethod: {
+    cash: PaymentMethodSummary;
+    card: PaymentMethodSummary;
+    insurance: PaymentMethodSummary;
+    bank_transfer: PaymentMethodSummary;
+  };
+  byDoctor: DoctorSummary[];
+  appliedFilters: TransactionsSummaryAppliedFilters;
+}
+
+export interface ListTransactionsParams {
+  branchId: number;
+  date?: string;
+  fromDate?: string;
+  toDate?: string;
+  doctorId?: number;
+  paymentMethod?: PaymentMethod;
+  includeVoided?: boolean;
+  limit?: number;
+  beforeId?: number;
+}
+
+export interface ListTransactionsResponse {
+  transactions: TransactionListItem[];
+  nextBeforeId: number | null;
+  summary: TransactionsSummary;
+}

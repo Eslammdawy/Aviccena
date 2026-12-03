@@ -10,17 +10,27 @@ import express, { type Express } from "express";
 import { afterEach, describe, expect, it } from "vitest";
 import { createApp, disposeApp, type CreateAppOptions } from "../app.js";
 import type { PasswordService } from "../auth/password.js";
-import { generateTransactionReference, insertTransaction } from "../db/bills.js";
+import {
+  generateTransactionReference,
+  insertTransaction,
+  voidTransaction,
+} from "../db/bills.js";
 import { openDatabase } from "../db/connection.js";
 import { resolveDefaultMigrationsDir, runMigrations } from "../db/migrator.js";
 import { generateReservationReference, insertReservation } from "../db/reservations.js";
 import { runImmediateTransaction } from "../db/transactions.js";
 import { createErrorHandler } from "../middleware/errorHandler.js";
 import { findUnprotectedBranchRoutes } from "../middleware/routeAudit.js";
+import { PAYMENT_METHODS } from "../schemas/transactions.js";
 import { formatCairoIsoTimestamp } from "../utils/time.js";
 import {
   createTransactionsRouter,
   type CreateTransactionResponse,
+  type ListTransactionsResponse,
+  type ManagerTransactionListItemDto,
+  type PaymentMethod,
+  type ReceptionistTransactionListItemDto,
+  type TransactionsSummaryDto,
   type VoidTransactionResponse,
 } from "./transactions.js";
 
@@ -3469,5 +3479,1020 @@ describe("POST /api/transactions/:id/void bill-voiding API", () => {
         .prepare("SELECT COUNT(*) AS c FROM audit_log WHERE action = 'transaction.voided'")
         .get(),
     ).toEqual({ c: 1 });
+  });
+});
+
+describe("GET /api/transactions bills list and summary API", () => {
+  const tempDirs: string[] = [];
+  const openDbs: Database.Database[] = [];
+  const runningServers: RunningServer[] = [];
+  const appsToDispose: Express[] = [];
+
+  afterEach(async () => {
+    await Promise.allSettled(
+      runningServers.splice(0).map((server) => server.close()),
+    );
+    for (const app of appsToDispose.splice(0)) {
+      try {
+        disposeApp(app);
+      } catch {
+        // Best-effort cleanup.
+      }
+    }
+    for (const db of openDbs.splice(0)) {
+      if (db.open) {
+        try {
+          db.close();
+        } catch {
+          // Best-effort cleanup.
+        }
+      }
+    }
+    for (const dir of tempDirs.splice(0)) {
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  });
+
+  async function setupListFixture(options?: {
+    now?: () => Date;
+    enableRequestLogging?: boolean;
+    logRequest?: (line: string) => void;
+  }) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "avicenna-tx-list-"));
+    tempDirs.push(dir);
+    const dbPath = path.join(dir, "tx-list.sqlite");
+    const db = openDatabase(dbPath);
+    openDbs.push(db);
+    runMigrations(db, resolveDefaultMigrationsDir(), {
+      now: () => new Date("2026-11-01T10:00:00Z"),
+    });
+
+    const seed = seedTestData(db, new Date("2026-11-01T10:00:00Z"));
+    const app = createApp(db, {
+      nodeEnv: "test",
+      allowedOrigins: [ALLOWED_ORIGIN],
+      passwordService: createFastPasswordService(),
+      now: options?.now ?? (() => new Date("2026-12-03T10:00:00Z")),
+      sessionPruneIntervalMs: 0,
+      enableRequestLogging: options?.enableRequestLogging,
+      logRequest: options?.logRequest,
+    });
+    appsToDispose.push(app);
+    const server = await startTestServer(app);
+    runningServers.push(server);
+
+    return { db, seed, app, server };
+  }
+
+  function insertBillInDb(
+    db: Database.Database,
+    params: {
+      branchId: number;
+      doctorId: number;
+      reservationId?: number | null;
+      amount: number;
+      patientSource?: "doctor_referral" | "clinic" | "vezeeta";
+      clinicRateBp: number;
+      platformRateBp?: number;
+      paymentMethod: PaymentMethod;
+      createdBy: number;
+      nowDate: Date;
+      voidInfo?: {
+        voidedBy: number;
+        voidedAtDate: Date;
+        reason: string;
+      };
+    },
+  ): { id: number; reference: string; idempotencyKey: string } {
+    const idempotencyKey = crypto.randomUUID().toLowerCase();
+    const inserted = runImmediateTransaction(db, () => {
+      const gen = generateTransactionReference(db, {
+        branchId: params.branchId,
+        now: () => params.nowDate,
+      });
+      return insertTransaction(db, gen, {
+        branchId: params.branchId,
+        idempotencyKey,
+        doctorId: params.doctorId,
+        reservationId: params.reservationId ?? null,
+        amount: params.amount,
+        patientSource: params.patientSource ?? "clinic",
+        clinicRateBp: params.clinicRateBp,
+        platformRateBp: params.platformRateBp ?? 0,
+        paymentMethod: params.paymentMethod,
+        createdBy: params.createdBy,
+      });
+    });
+
+    if (params.voidInfo) {
+      const voidInfo = params.voidInfo;
+      runImmediateTransaction(db, () => {
+        voidTransaction(db, {
+          id: inserted.id,
+          branchId: params.branchId,
+          voidedAt: formatCairoIsoTimestamp(voidInfo.voidedAtDate),
+          voidedBy: voidInfo.voidedBy,
+          voidReason: voidInfo.reason,
+        });
+      });
+    }
+
+    return {
+      id: inserted.id,
+      reference: inserted.reference,
+      idempotencyKey,
+    };
+  }
+
+  function assertSummaryIdentities(summary: TransactionsSummaryDto): void {
+    expect(Object.keys(summary.byPaymentMethod)).toEqual([...PAYMENT_METHODS]);
+
+    // Overall share sum
+    expect(
+      summary.clinicAmount + summary.platformAmount + summary.doctorAmount,
+    ).toBe(summary.totalAmount);
+
+    let sumMethodCount = 0;
+    let sumMethodTotal = 0;
+    let sumMethodClinic = 0;
+    let sumMethodPlatform = 0;
+    let sumMethodDoctor = 0;
+
+    for (const method of PAYMENT_METHODS) {
+      const bucket = summary.byPaymentMethod[method];
+      expect(
+        bucket.clinicAmount + bucket.platformAmount + bucket.doctorAmount,
+      ).toBe(bucket.totalAmount);
+      sumMethodCount += bucket.billCount;
+      sumMethodTotal += bucket.totalAmount;
+      sumMethodClinic += bucket.clinicAmount;
+      sumMethodPlatform += bucket.platformAmount;
+      sumMethodDoctor += bucket.doctorAmount;
+    }
+
+    expect(sumMethodCount).toBe(summary.billCount);
+    expect(sumMethodTotal).toBe(summary.totalAmount);
+    expect(sumMethodClinic).toBe(summary.clinicAmount);
+    expect(sumMethodPlatform).toBe(summary.platformAmount);
+    expect(sumMethodDoctor).toBe(summary.doctorAmount);
+
+    let sumDoctorsCount = 0;
+    let sumDoctorsTotal = 0;
+    let sumDoctorsAmount = 0;
+    const doctorMethodSums: Record<PaymentMethod, number> = {
+      cash: 0,
+      card: 0,
+      insurance: 0,
+      bank_transfer: 0,
+    };
+
+    for (const doc of summary.byDoctor) {
+      expect(Object.keys(doc.doctorAmountByMethod)).toEqual([...PAYMENT_METHODS]);
+      const docMethodTotal =
+        doc.doctorAmountByMethod.cash +
+        doc.doctorAmountByMethod.card +
+        doc.doctorAmountByMethod.insurance +
+        doc.doctorAmountByMethod.bank_transfer;
+      expect(docMethodTotal).toBe(doc.doctorAmount);
+
+      sumDoctorsCount += doc.billCount;
+      sumDoctorsTotal += doc.totalAmount;
+      sumDoctorsAmount += doc.doctorAmount;
+      for (const method of PAYMENT_METHODS) {
+        doctorMethodSums[method] += doc.doctorAmountByMethod[method];
+      }
+    }
+
+    expect(sumDoctorsCount).toBe(summary.billCount);
+    expect(sumDoctorsTotal).toBe(summary.totalAmount);
+    expect(sumDoctorsAmount).toBe(summary.doctorAmount);
+
+    for (const method of PAYMENT_METHODS) {
+      expect(doctorMethodSums[method]).toBe(
+        summary.byPaymentMethod[method].doctorAmount,
+      );
+    }
+  }
+
+  const RECEPTIONIST_BILL_KEYS = [
+    "amount",
+    "branchId",
+    "businessDate",
+    "clinicAmount",
+    "clinicRateBp",
+    "createdAt",
+    "doctorAmount",
+    "doctorId",
+    "doctorRateBp",
+    "id",
+    "patientSource",
+    "paymentMethod",
+    "platformAmount",
+    "platformRateBp",
+    "reference",
+    "reservationId",
+    "reservationReference",
+    "voided",
+    "voidedAt",
+  ];
+
+  const MANAGER_BILL_KEYS = [...RECEPTIONIST_BILL_KEYS, "voidReason"].sort();
+
+  it("enforces auth, password-change gate, branch access, no-store header, route-audit coverage, and silent denials", async () => {
+    const requestLogs: string[] = [];
+    const { db, seed, app, server } = await setupListFixture({
+      enableRequestLogging: true,
+      logRequest: (line) => requestLogs.push(line),
+    });
+
+    expect(findUnprotectedBranchRoutes(app)).toEqual([]);
+
+    const unauthRes = await apiJson<ErrorResponseBody>(
+      server.baseUrl,
+      "GET",
+      `/api/transactions?branchId=${seed.branch1Id}`,
+      null,
+    );
+    expect(unauthRes.status).toBe(401);
+    expect(unauthRes.body.error.code).toBe("UNAUTHENTICATED");
+    expect(unauthRes.headers.get("cache-control")).toBe("no-store");
+
+    const mustChangeCookie = await loginAs(
+      server.baseUrl,
+      "rec_must_change",
+      "RecPass!123",
+    );
+    const mustChangeRes = await apiJson<ErrorResponseBody>(
+      server.baseUrl,
+      "GET",
+      `/api/transactions?branchId=${seed.branch1Id}`,
+      mustChangeCookie,
+    );
+    expect(mustChangeRes.status).toBe(403);
+    expect(mustChangeRes.body.error.code).toBe("PASSWORD_CHANGE_REQUIRED");
+
+    const recCookie = await loginAs(server.baseUrl, "rec_b1", "RecPass!123");
+    const mgrCookie = await loginAs(server.baseUrl, "mgr_tx", "MgrPass!123");
+
+    const beforeAuditCount = (
+      db.prepare("SELECT COUNT(*) AS c FROM audit_log").get() as { c: number }
+    ).c;
+    const beforeSession = db
+      .prepare("SELECT last_activity_at, idle_expires_at FROM sessions WHERE user_id = ?")
+      .get(seed.recB1Id) as { last_activity_at: string; idle_expires_at: string };
+
+    // Receptionist accessing unauthorized branch 2 or nonexistent branch 9999 -> 403
+    for (const forbiddenBranch of [seed.branch2Id, 9999]) {
+      const res = await apiJson<ErrorResponseBody>(
+        server.baseUrl,
+        "GET",
+        `/api/transactions?branchId=${forbiddenBranch}`,
+        recCookie,
+      );
+      expect(res.status).toBe(403);
+      expect(res.body.error.code).toBe("FORBIDDEN");
+    }
+
+    // Receptionist requesting another date, range, or includeVoided=true -> 403
+    const otherDateRes = await apiJson<ErrorResponseBody>(
+      server.baseUrl,
+      "GET",
+      `/api/transactions?branchId=${seed.branch1Id}&date=2026-12-02`,
+      recCookie,
+    );
+    expect(otherDateRes.status).toBe(403);
+    expect(otherDateRes.body.error.code).toBe("FORBIDDEN");
+
+    const rangeTodayRes = await apiJson<ErrorResponseBody>(
+      server.baseUrl,
+      "GET",
+      `/api/transactions?branchId=${seed.branch1Id}&fromDate=2026-12-03&toDate=2026-12-03`,
+      recCookie,
+    );
+    expect(rangeTodayRes.status).toBe(403);
+    expect(rangeTodayRes.body.error.code).toBe("FORBIDDEN");
+
+    const includeVoidedRes = await apiJson<ErrorResponseBody>(
+      server.baseUrl,
+      "GET",
+      `/api/transactions?branchId=${seed.branch1Id}&includeVoided=true`,
+      recCookie,
+    );
+    expect(includeVoidedRes.status).toBe(403);
+    expect(includeVoidedRes.body.error.code).toBe("FORBIDDEN");
+
+    // Denials wrote 0 audit rows and did not slide session idle expiry
+    expect(db.prepare("SELECT COUNT(*) AS c FROM audit_log").get()).toEqual({
+      c: beforeAuditCount,
+    });
+    const afterSession = db
+      .prepare("SELECT last_activity_at, idle_expires_at FROM sessions WHERE user_id = ?")
+      .get(seed.recB1Id) as { last_activity_at: string; idle_expires_at: string };
+    expect(afterSession).toEqual(beforeSession);
+    expect(requestLogs.some((l) => l.includes("code=FORBIDDEN"))).toBe(true);
+
+    // Manager on nonexistent branch -> 404
+    const missingBranchRes = await apiJson<ErrorResponseBody>(
+      server.baseUrl,
+      "GET",
+      "/api/transactions?branchId=9999",
+      mgrCookie,
+    );
+    expect(missingBranchRes.status).toBe(404);
+    expect(missingBranchRes.body.error.code).toBe("NOT_FOUND");
+  });
+
+  it("rejects bad, unknown, and duplicate query parameters and enforces the 31-day inclusive range limit", async () => {
+    const { seed, server } = await setupListFixture();
+    const mgrCookie = await loginAs(server.baseUrl, "mgr_tx", "MgrPass!123");
+
+    const badQueryStrings = [
+      "", // missing branchId
+      "branchId=0",
+      "branchId=-1",
+      "branchId=01",
+      "branchId=1&branchId=2", // duplicate
+      `branchId=${seed.branch1Id}&date=2026-12-01&date=2026-12-02`, // duplicate date
+      `branchId=${seed.branch1Id}&fromDate=2026-12-01&fromDate=2026-12-02&toDate=2026-12-03`, // duplicate fromDate
+      `branchId=${seed.branch1Id}&fromDate=2026-12-01&toDate=2026-12-02&toDate=2026-12-03`, // duplicate toDate
+      `branchId=${seed.branch1Id}&doctorId=1&doctorId=2`,
+      `branchId=${seed.branch1Id}&paymentMethod=cash&paymentMethod=card`,
+      `branchId=${seed.branch1Id}&includeVoided=false&includeVoided=true`,
+      `branchId=${seed.branch1Id}&limit=10&limit=20`,
+      `branchId=${seed.branch1Id}&beforeId=1&beforeId=2`,
+      `branchId=${seed.branch1Id}&unknown=foo`,
+      `branchId=${seed.branch1Id}&date=2026-12-03&fromDate=2026-12-01&toDate=2026-12-03`,
+      `branchId=${seed.branch1Id}&date=2026-12-03&fromDate=2026-12-01`,
+      `branchId=${seed.branch1Id}&date=2026-12-03&toDate=2026-12-03`,
+      `branchId=${seed.branch1Id}&fromDate=2026-12-01`,
+      `branchId=${seed.branch1Id}&toDate=2026-12-03`,
+      `branchId=${seed.branch1Id}&fromDate=2026-12-05&toDate=2026-12-03`,
+      `branchId=${seed.branch1Id}&fromDate=2026-01-01&toDate=2026-02-01`, // 32 inclusive days
+      `branchId=${seed.branch1Id}&fromDate=2026-02-01&toDate=2026-03-04`, // 32 inclusive days
+      `branchId=${seed.branch1Id}&date=2026-02-29`,
+      `branchId=${seed.branch1Id}&date=2026-12-3`,
+      `branchId=${seed.branch1Id}&doctorId=abc`,
+      `branchId=${seed.branch1Id}&paymentMethod=crypto`,
+      `branchId=${seed.branch1Id}&includeVoided=yes`,
+      `branchId=${seed.branch1Id}&limit=0`,
+      `branchId=${seed.branch1Id}&limit=201`,
+      `branchId=${seed.branch1Id}&beforeId=0`,
+    ];
+
+    for (const qs of badQueryStrings) {
+      const url = qs ? `/api/transactions?${qs}` : "/api/transactions";
+      const res = await apiJson<ErrorResponseBody>(
+        server.baseUrl,
+        "GET",
+        url,
+        mgrCookie,
+      );
+      expect(res.status, `expected 400 for ${url}`).toBe(400);
+      expect(res.body.error.code).toBe("VALIDATION_ERROR");
+      expect(res.headers.get("cache-control")).toBe("no-store");
+    }
+
+    // Exact 31-day boundary succeeds for manager
+    const okRange = await apiJson<ListTransactionsResponse>(
+      server.baseUrl,
+      "GET",
+      `/api/transactions?branchId=${seed.branch1Id}&fromDate=2026-01-01&toDate=2026-01-31`,
+      mgrCookie,
+    );
+    expect(okRange.status).toBe(200);
+    expect(okRange.body.transactions).toEqual([]);
+    expect(okRange.body.nextBeforeId).toBeNull();
+    assertSummaryIdentities(okRange.body.summary);
+  });
+
+  it("handles empty days, default Cairo date, exact key sets, no PII/idempotency leaks, and cross-branch isolation", async () => {
+    const { db, seed, server } = await setupListFixture({
+      now: () => new Date("2026-12-03T15:00:00Z"), // 2026-12-03 17:00 Cairo
+    });
+
+    const recCookie = await loginAs(server.baseUrl, "rec_b1", "RecPass!123");
+    const mgrCookie = await loginAs(server.baseUrl, "mgr_tx", "MgrPass!123");
+
+    // 1. Empty day check for both receptionist and manager
+    for (const cookie of [recCookie, mgrCookie]) {
+      const emptyRes = await apiJson<ListTransactionsResponse>(
+        server.baseUrl,
+        "GET",
+        `/api/transactions?branchId=${seed.branch1Id}`,
+        cookie,
+      );
+      expect(emptyRes.status).toBe(200);
+      expect(emptyRes.headers.get("cache-control")).toBe("no-store");
+      expect(emptyRes.body).toEqual({
+        transactions: [],
+        nextBeforeId: null,
+        summary: {
+          billCount: 0,
+          totalAmount: 0,
+          clinicAmount: 0,
+          platformAmount: 0,
+          doctorAmount: 0,
+          voidedCount: 0,
+          voidedAmount: 0,
+          byPaymentMethod: {
+            cash: { billCount: 0, totalAmount: 0, clinicAmount: 0, platformAmount: 0, doctorAmount: 0 },
+            card: { billCount: 0, totalAmount: 0, clinicAmount: 0, platformAmount: 0, doctorAmount: 0 },
+            insurance: { billCount: 0, totalAmount: 0, clinicAmount: 0, platformAmount: 0, doctorAmount: 0 },
+            bank_transfer: { billCount: 0, totalAmount: 0, clinicAmount: 0, platformAmount: 0, doctorAmount: 0 },
+          },
+          byDoctor: [],
+          appliedFilters: { doctorId: null, paymentMethod: null },
+        },
+      });
+      expect(Object.keys(emptyRes.body.summary.byPaymentMethod)).toEqual([
+        ...PAYMENT_METHODS,
+      ]);
+      assertSummaryIdentities(emptyRes.body.summary);
+    }
+
+    // 2. Seed reservation (with sensitive patient data) + bills on branch 1 and branch 2
+    const resB1 = createReservationInDb(db, {
+      branchId: seed.branch1Id,
+      doctorId: seed.docB1ActiveId,
+      createdBy: seed.recB1Id,
+      date: "2026-12-03",
+      time: "14:00",
+      status: "booked",
+    });
+
+    const billTodayActive = insertBillInDb(db, {
+      branchId: seed.branch1Id,
+      doctorId: seed.docB1ActiveId,
+      reservationId: resB1.id,
+      amount: 500,
+      patientSource: "vezeeta",
+      clinicRateBp: 3000,
+      platformRateBp: 1000,
+      paymentMethod: "card",
+      createdBy: seed.recB1Id,
+      nowDate: new Date("2026-12-03T10:00:00Z"),
+    });
+
+    const billTodayVoided = insertBillInDb(db, {
+      branchId: seed.branch1Id,
+      doctorId: seed.docB1ActiveId,
+      amount: 400,
+      patientSource: "clinic",
+      clinicRateBp: 2500,
+      paymentMethod: "cash",
+      createdBy: seed.recB1Id,
+      nowDate: new Date("2026-12-03T11:00:00Z"),
+      voidInfo: {
+        voidedBy: seed.managerId,
+        voidedAtDate: new Date("2026-12-03T12:00:00Z"),
+        reason: "Manager-only secret void reason",
+      },
+    });
+
+    // Another branch bill on the same day -> must never leak into branch 1 list or summary
+    const billB2 = insertBillInDb(db, {
+      branchId: seed.branch2Id,
+      doctorId: seed.docB2ActiveId,
+      amount: 999,
+      patientSource: "clinic",
+      clinicRateBp: 5000,
+      paymentMethod: "cash",
+      createdBy: seed.recMultiId,
+      nowDate: new Date("2026-12-03T12:00:00Z"),
+    });
+
+    // Receptionist default day (and explicit date=today + includeVoided=false)
+    const recDefault = await apiJson<ListTransactionsResponse>(
+      server.baseUrl,
+      "GET",
+      `/api/transactions?branchId=${seed.branch1Id}`,
+      recCookie,
+    );
+    expect(recDefault.status).toBe(200);
+    expect(recDefault.body.transactions).toHaveLength(1);
+    const recItem = recDefault.body.transactions[0] as ReceptionistTransactionListItemDto;
+    expect(Object.keys(recItem).sort()).toEqual(RECEPTIONIST_BILL_KEYS);
+    expect("voidReason" in recItem).toBe(false);
+    expect(recItem.id).toBe(billTodayActive.id);
+    expect(recItem.reservationId).toBe(resB1.id);
+    expect(recItem.reservationReference).toBe(resB1.reference);
+    expect(recItem.voided).toBe(false);
+    expect(recItem.voidedAt).toBeNull();
+    expect(recDefault.body.summary.voidedCount).toBe(1);
+    expect(recDefault.body.summary.voidedAmount).toBe(400);
+    expect(recDefault.body.summary.billCount).toBe(1);
+    expect(recDefault.body.summary.totalAmount).toBe(500);
+    assertSummaryIdentities(recDefault.body.summary);
+
+    const recExplicitToday = await apiJson<ListTransactionsResponse>(
+      server.baseUrl,
+      "GET",
+      `/api/transactions?branchId=${seed.branch1Id}&date=2026-12-03&includeVoided=false`,
+      recCookie,
+    );
+    expect(recExplicitToday.status).toBe(200);
+    expect(recExplicitToday.body).toEqual(recDefault.body);
+
+    // Ensure receptionist JSON never contains voidReason, idempotency keys, patient data, or branch 2 data
+    const recJson = JSON.stringify(recDefault.body);
+    expect(recJson).not.toContain("voidReason");
+    expect(recJson).not.toContain("Manager-only secret void reason");
+    expect(recJson).not.toContain(billTodayActive.idempotencyKey);
+    expect(recJson).not.toContain(billTodayVoided.idempotencyKey);
+    expect(recJson).not.toContain("Secret Patient Name");
+    expect(recJson).not.toContain("01012345678");
+    expect(recJson).not.toContain("Room 1");
+    expect(recJson).not.toContain("Dr. Karim Nabil");
+    expect(recJson).not.toContain(billB2.reference);
+
+    // Manager with includeVoided=true sees both bills with exact 20-key shape
+    const mgrVoided = await apiJson<ListTransactionsResponse>(
+      server.baseUrl,
+      "GET",
+      `/api/transactions?branchId=${seed.branch1Id}&includeVoided=true`,
+      mgrCookie,
+    );
+    expect(mgrVoided.status).toBe(200);
+    expect(mgrVoided.body.transactions).toHaveLength(2);
+    expect(mgrVoided.body.transactions.map((t) => t.id)).toEqual([
+      billTodayVoided.id,
+      billTodayActive.id,
+    ]);
+
+    const mgrFirst = mgrVoided.body.transactions[0] as ManagerTransactionListItemDto;
+    const mgrSecond = mgrVoided.body.transactions[1] as ManagerTransactionListItemDto;
+    expect(Object.keys(mgrFirst).sort()).toEqual(MANAGER_BILL_KEYS);
+    expect(Object.keys(mgrSecond).sort()).toEqual(MANAGER_BILL_KEYS);
+    expect(mgrFirst.voided).toBe(true);
+    expect(mgrFirst.voidedAt).not.toBeNull();
+    expect(mgrFirst.voidReason).toBe("Manager-only secret void reason");
+    expect(mgrFirst.reservationReference).toBeNull();
+    expect(mgrSecond.voided).toBe(false);
+    expect(mgrSecond.voidedAt).toBeNull();
+    expect(mgrSecond.voidReason).toBeNull();
+
+    // Summary is identical whether includeVoided is false or true
+    expect(mgrVoided.body.summary).toEqual(recDefault.body.summary);
+
+    const mgrJson = JSON.stringify(mgrVoided.body);
+    expect(mgrJson).not.toContain(billTodayActive.idempotencyKey);
+    expect(mgrJson).not.toContain(billTodayVoided.idempotencyKey);
+    expect(mgrJson).not.toContain("Secret Patient Name");
+    expect(mgrJson).not.toContain("01012345678");
+    expect(mgrJson).not.toContain("Room 1");
+    expect(mgrJson).not.toContain("Dr. Karim Nabil");
+  });
+
+  it("computes per-method, per-doctor, inactive-doctor, voided-only doctor, filter combinations, and revenue independence accurately", async () => {
+    const { db, seed, server } = await setupListFixture({
+      now: () => new Date("2026-12-03T15:00:00Z"),
+    });
+
+    // Add a mixed-case doctor to test COLLATE NOCASE ordering and tie-breaking
+    const docZebraId = Number(
+      db
+        .prepare(
+          `INSERT INTO doctors (branch_id, name, specialty, active, created_at, updated_at)
+           VALUES (?, ?, ?, 1, ?, ?)`,
+        )
+        .run(
+          seed.branch1Id,
+          "dr. alpha",
+          "General",
+          "2026-11-01T12:00:00+02:00",
+          "2026-11-01T12:00:00+02:00",
+        ).lastInsertRowid,
+    );
+
+    const resBooked = createReservationInDb(db, {
+      branchId: seed.branch1Id,
+      doctorId: seed.docB1InactiveId,
+      createdBy: seed.recB1Id,
+      date: "2026-12-03",
+      time: "10:00",
+      status: "booked",
+    });
+    // Completed reservation WITHOUT any bills -> must NOT contribute any revenue
+    createReservationInDb(db, {
+      branchId: seed.branch1Id,
+      doctorId: seed.docB1Active2Id,
+      createdBy: seed.recB1Id,
+      date: "2026-12-03",
+      time: "11:00",
+      status: "completed",
+    });
+
+    // 1. docB1ActiveId ("Dr. Ahmed Ali"): 2 active bills (cash + card) + 1 voided bill (insurance)
+    insertBillInDb(db, {
+      branchId: seed.branch1Id,
+      doctorId: seed.docB1ActiveId,
+      amount: 301,
+      patientSource: "clinic",
+      clinicRateBp: 3000, // clinic=90, doctor=211
+      paymentMethod: "cash",
+      createdBy: seed.recB1Id,
+      nowDate: new Date("2026-12-03T08:00:00Z"),
+    });
+    insertBillInDb(db, {
+      branchId: seed.branch1Id,
+      doctorId: seed.docB1ActiveId,
+      amount: 500,
+      patientSource: "vezeeta",
+      clinicRateBp: 2500, // clinic=125
+      platformRateBp: 1000, // platform=50, doctor=325
+      paymentMethod: "card",
+      createdBy: seed.recB1Id,
+      nowDate: new Date("2026-12-03T09:00:00Z"),
+    });
+    insertBillInDb(db, {
+      branchId: seed.branch1Id,
+      doctorId: seed.docB1ActiveId,
+      amount: 200,
+      patientSource: "clinic",
+      clinicRateBp: 2000,
+      paymentMethod: "insurance",
+      createdBy: seed.recB1Id,
+      nowDate: new Date("2026-12-03T09:30:00Z"),
+      voidInfo: {
+        voidedBy: seed.managerId,
+        voidedAtDate: new Date("2026-12-03T10:00:00Z"),
+        reason: "Voided insurance entry",
+      },
+    });
+
+    // 2. docB1InactiveId ("Dr. Retired"): 1 active bank_transfer bill on booked reservation
+    insertBillInDb(db, {
+      branchId: seed.branch1Id,
+      doctorId: seed.docB1InactiveId,
+      reservationId: resBooked.id,
+      amount: 400,
+      patientSource: "doctor_referral",
+      clinicRateBp: 2000, // clinic=80, doctor=320
+      paymentMethod: "bank_transfer",
+      createdBy: seed.recB1Id,
+      nowDate: new Date("2026-12-03T10:30:00Z"),
+    });
+
+    // 3. docB1Active2Id ("Dr. Mona Adel"): ONLY voided bill -> omitted from byDoctor, counted in voidedCount/voidedAmount
+    insertBillInDb(db, {
+      branchId: seed.branch1Id,
+      doctorId: seed.docB1Active2Id,
+      amount: 600,
+      patientSource: "clinic",
+      clinicRateBp: 3000,
+      paymentMethod: "cash",
+      createdBy: seed.recB1Id,
+      nowDate: new Date("2026-12-03T11:00:00Z"),
+      voidInfo: {
+        voidedBy: seed.managerId,
+        voidedAtDate: new Date("2026-12-03T11:30:00Z"),
+        reason: "Voided Mona bill",
+      },
+    });
+
+    // 4. docZebraId ("dr. alpha"): 1 active insurance bill -> sorts FIRST under COLLATE NOCASE
+    insertBillInDb(db, {
+      branchId: seed.branch1Id,
+      doctorId: docZebraId,
+      amount: 1000,
+      patientSource: "clinic",
+      clinicRateBp: 1500, // clinic=150, doctor=850
+      paymentMethod: "insurance",
+      createdBy: seed.recB1Id,
+      nowDate: new Date("2026-12-03T12:00:00Z"),
+    });
+
+    // Branch 2 doctor bill on same day -> must never appear
+    insertBillInDb(db, {
+      branchId: seed.branch2Id,
+      doctorId: seed.docB2ActiveId,
+      amount: 777,
+      patientSource: "clinic",
+      clinicRateBp: 5000,
+      paymentMethod: "cash",
+      createdBy: seed.recMultiId,
+      nowDate: new Date("2026-12-03T12:30:00Z"),
+    });
+
+    const recCookie = await loginAs(server.baseUrl, "rec_b1", "RecPass!123");
+    const mgrCookie = await loginAs(server.baseUrl, "mgr_tx", "MgrPass!123");
+
+    // A. No filters: both receptionist and manager get identical summary
+    const recUnfiltered = await apiJson<ListTransactionsResponse>(
+      server.baseUrl,
+      "GET",
+      `/api/transactions?branchId=${seed.branch1Id}`,
+      recCookie,
+    );
+    const mgrUnfiltered = await apiJson<ListTransactionsResponse>(
+      server.baseUrl,
+      "GET",
+      `/api/transactions?branchId=${seed.branch1Id}&includeVoided=true`,
+      mgrCookie,
+    );
+    expect(recUnfiltered.status).toBe(200);
+    expect(mgrUnfiltered.status).toBe(200);
+    expect(recUnfiltered.body.summary).toEqual(mgrUnfiltered.body.summary);
+
+    const fullSummary = recUnfiltered.body.summary;
+    assertSummaryIdentities(fullSummary);
+    expect(fullSummary).toEqual({
+      billCount: 4,
+      totalAmount: 2201,
+      clinicAmount: 445,
+      platformAmount: 50,
+      doctorAmount: 1706,
+      voidedCount: 2,
+      voidedAmount: 800,
+      byPaymentMethod: {
+        cash: { billCount: 1, totalAmount: 301, clinicAmount: 90, platformAmount: 0, doctorAmount: 211 },
+        card: { billCount: 1, totalAmount: 500, clinicAmount: 125, platformAmount: 50, doctorAmount: 325 },
+        insurance: { billCount: 1, totalAmount: 1000, clinicAmount: 150, platformAmount: 0, doctorAmount: 850 },
+        bank_transfer: { billCount: 1, totalAmount: 400, clinicAmount: 80, platformAmount: 0, doctorAmount: 320 },
+      },
+      byDoctor: [
+        {
+          doctorId: seed.docB1ActiveId,
+          doctorName: "Dr. Ahmed Ali",
+          billCount: 2,
+          totalAmount: 801,
+          doctorAmount: 536,
+          doctorAmountByMethod: { cash: 211, card: 325, insurance: 0, bank_transfer: 0 },
+        },
+        {
+          doctorId: docZebraId,
+          doctorName: "dr. alpha",
+          billCount: 1,
+          totalAmount: 1000,
+          doctorAmount: 850,
+          doctorAmountByMethod: { cash: 0, card: 0, insurance: 850, bank_transfer: 0 },
+        },
+        {
+          doctorId: seed.docB1InactiveId,
+          doctorName: "Dr. Retired",
+          billCount: 1,
+          totalAmount: 400,
+          doctorAmount: 320,
+          doctorAmountByMethod: { cash: 0, card: 0, insurance: 0, bank_transfer: 320 },
+        },
+      ],
+      appliedFilters: { doctorId: null, paymentMethod: null },
+    });
+
+    // B. doctorId filter only (mixed active + voided)
+    const byDocRes = await apiJson<ListTransactionsResponse>(
+      server.baseUrl,
+      "GET",
+      `/api/transactions?branchId=${seed.branch1Id}&doctorId=${seed.docB1ActiveId}`,
+      recCookie,
+    );
+    expect(byDocRes.status).toBe(200);
+    assertSummaryIdentities(byDocRes.body.summary);
+    expect(byDocRes.body.summary.appliedFilters).toEqual({
+      doctorId: seed.docB1ActiveId,
+      paymentMethod: null,
+    });
+    expect(byDocRes.body.summary.billCount).toBe(2);
+    expect(byDocRes.body.summary.totalAmount).toBe(801);
+    expect(byDocRes.body.summary.voidedCount).toBe(1);
+    expect(byDocRes.body.summary.voidedAmount).toBe(200);
+    expect(byDocRes.body.summary.byDoctor.map((d) => d.doctorId)).toEqual([
+      seed.docB1ActiveId,
+    ]);
+
+    // C. paymentMethod filter only (cash: 1 active for docB1ActiveId + 1 voided for docB1Active2Id)
+    const byMethodRes = await apiJson<ListTransactionsResponse>(
+      server.baseUrl,
+      "GET",
+      `/api/transactions?branchId=${seed.branch1Id}&paymentMethod=cash`,
+      recCookie,
+    );
+    expect(byMethodRes.status).toBe(200);
+    assertSummaryIdentities(byMethodRes.body.summary);
+    expect(byMethodRes.body.summary.appliedFilters).toEqual({
+      doctorId: null,
+      paymentMethod: "cash",
+    });
+    expect(Object.keys(byMethodRes.body.summary.byPaymentMethod)).toEqual([
+      ...PAYMENT_METHODS,
+    ]);
+    expect(byMethodRes.body.summary.byPaymentMethod.card.totalAmount).toBe(0);
+    expect(byMethodRes.body.summary.byPaymentMethod.insurance.totalAmount).toBe(0);
+    expect(byMethodRes.body.summary.byPaymentMethod.bank_transfer.totalAmount).toBe(0);
+    expect(byMethodRes.body.summary.billCount).toBe(1);
+    expect(byMethodRes.body.summary.totalAmount).toBe(301);
+    expect(byMethodRes.body.summary.voidedCount).toBe(1);
+    expect(byMethodRes.body.summary.voidedAmount).toBe(600);
+    expect(byMethodRes.body.summary.byDoctor).toEqual([
+      {
+        doctorId: seed.docB1ActiveId,
+        doctorName: "Dr. Ahmed Ali",
+        billCount: 1,
+        totalAmount: 301,
+        doctorAmount: 211,
+        doctorAmountByMethod: { cash: 211, card: 0, insurance: 0, bank_transfer: 0 },
+      },
+    ]);
+
+    // D. Both doctorId and paymentMethod together
+    const bothRes = await apiJson<ListTransactionsResponse>(
+      server.baseUrl,
+      "GET",
+      `/api/transactions?branchId=${seed.branch1Id}&doctorId=${seed.docB1ActiveId}&paymentMethod=card`,
+      mgrCookie,
+    );
+    expect(bothRes.status).toBe(200);
+    assertSummaryIdentities(bothRes.body.summary);
+    expect(bothRes.body.summary.appliedFilters).toEqual({
+      doctorId: seed.docB1ActiveId,
+      paymentMethod: "card",
+    });
+    expect(bothRes.body.summary.billCount).toBe(1);
+    expect(bothRes.body.summary.totalAmount).toBe(500);
+    expect(bothRes.body.summary.voidedCount).toBe(0);
+    expect(bothRes.body.summary.voidedAmount).toBe(0);
+
+    // E. Doctor with ONLY voided bills -> empty byDoctor, zero totals, voidedCount > 0
+    const voidedOnlyDocRes = await apiJson<ListTransactionsResponse>(
+      server.baseUrl,
+      "GET",
+      `/api/transactions?branchId=${seed.branch1Id}&doctorId=${seed.docB1Active2Id}`,
+      recCookie,
+    );
+    expect(voidedOnlyDocRes.status).toBe(200);
+    assertSummaryIdentities(voidedOnlyDocRes.body.summary);
+    expect(voidedOnlyDocRes.body.transactions).toEqual([]);
+    expect(voidedOnlyDocRes.body.summary.billCount).toBe(0);
+    expect(voidedOnlyDocRes.body.summary.totalAmount).toBe(0);
+    expect(voidedOnlyDocRes.body.summary.voidedCount).toBe(1);
+    expect(voidedOnlyDocRes.body.summary.voidedAmount).toBe(600);
+    expect(voidedOnlyDocRes.body.summary.byDoctor).toEqual([]);
+
+    // F. Filter matching zero bills (valid branch 2 doctor queried against branch 1)
+    const noMatchRes = await apiJson<ListTransactionsResponse>(
+      server.baseUrl,
+      "GET",
+      `/api/transactions?branchId=${seed.branch1Id}&doctorId=${seed.docB2ActiveId}`,
+      mgrCookie,
+    );
+    expect(noMatchRes.status).toBe(200);
+    assertSummaryIdentities(noMatchRes.body.summary);
+    expect(noMatchRes.body.transactions).toEqual([]);
+    expect(noMatchRes.body.summary.billCount).toBe(0);
+    expect(noMatchRes.body.summary.voidedCount).toBe(0);
+    expect(noMatchRes.body.summary.byDoctor).toEqual([]);
+    expect(noMatchRes.body.summary.appliedFilters).toEqual({
+      doctorId: seed.docB2ActiveId,
+      paymentMethod: null,
+    });
+  });
+
+  it("supports single-method totals, manager date/range queries, pagination with beforeId/nextBeforeId without changing summary, and covering index query plans", async () => {
+    const { db, seed, server } = await setupListFixture({
+      now: () => new Date("2026-12-03T15:00:00Z"),
+    });
+
+    // Yesterday bills (2026-12-02) + 4 bills today (2026-12-03) + 1 older bill (2026-11-20)
+    const novBill = insertBillInDb(db, {
+      branchId: seed.branch1Id,
+      doctorId: seed.docB1ActiveId,
+      amount: 100,
+      clinicRateBp: 2000,
+      paymentMethod: "cash",
+      createdBy: seed.recB1Id,
+      nowDate: new Date("2026-11-20T10:00:00Z"),
+    });
+
+    const dec2Bill = insertBillInDb(db, {
+      branchId: seed.branch1Id,
+      doctorId: seed.docB1Active2Id,
+      amount: 200,
+      clinicRateBp: 2500,
+      paymentMethod: "cash",
+      createdBy: seed.recB1Id,
+      nowDate: new Date("2026-12-02T10:00:00Z"),
+    });
+
+    const todayIds: number[] = [];
+    for (let i = 0; i < 4; i += 1) {
+      const inserted = insertBillInDb(db, {
+        branchId: seed.branch1Id,
+        doctorId: seed.docB1ActiveId,
+        amount: 100 * (i + 1),
+        clinicRateBp: 3000,
+        paymentMethod: "cash",
+        createdBy: seed.recB1Id,
+        nowDate: new Date(`2026-12-03T1${i}:00:00Z`),
+      });
+      todayIds.push(inserted.id);
+    }
+
+    const recCookie = await loginAs(server.baseUrl, "rec_b1", "RecPass!123");
+    const mgrCookie = await loginAs(server.baseUrl, "mgr_tx", "MgrPass!123");
+
+    // 1. Pagination with limit=2 across 4 today bills (id DESC)
+    const page1 = await apiJson<ListTransactionsResponse>(
+      server.baseUrl,
+      "GET",
+      `/api/transactions?branchId=${seed.branch1Id}&limit=2`,
+      recCookie,
+    );
+    expect(page1.status).toBe(200);
+    expect(page1.body.transactions.map((t) => t.id)).toEqual([
+      todayIds[3],
+      todayIds[2],
+    ]);
+    expect(page1.body.nextBeforeId).toBe(todayIds[2]);
+    expect(page1.body.summary.billCount).toBe(4);
+    expect(page1.body.summary.totalAmount).toBe(1000);
+    assertSummaryIdentities(page1.body.summary);
+
+    // Exact remainder of 2 items -> nextBeforeId must be null, summary identical to page 1
+    const page2 = await apiJson<ListTransactionsResponse>(
+      server.baseUrl,
+      "GET",
+      `/api/transactions?branchId=${seed.branch1Id}&limit=2&beforeId=${page1.body.nextBeforeId}`,
+      recCookie,
+    );
+    expect(page2.status).toBe(200);
+    expect(page2.body.transactions.map((t) => t.id)).toEqual([
+      todayIds[1],
+      todayIds[0],
+    ]);
+    expect(page2.body.nextBeforeId).toBeNull();
+    expect(page2.body.summary).toEqual(page1.body.summary);
+
+    // 2. Manager single past date
+    const mgrDec2 = await apiJson<ListTransactionsResponse>(
+      server.baseUrl,
+      "GET",
+      `/api/transactions?branchId=${seed.branch1Id}&date=2026-12-02`,
+      mgrCookie,
+    );
+    expect(mgrDec2.status).toBe(200);
+    expect(mgrDec2.body.transactions.map((t) => t.id)).toEqual([dec2Bill.id]);
+    expect(mgrDec2.body.summary.billCount).toBe(1);
+    expect(mgrDec2.body.summary.totalAmount).toBe(200);
+    assertSummaryIdentities(mgrDec2.body.summary);
+
+    // 3. Manager fromDate..toDate range covering Dec 2..Dec 3 (excludes Nov 20)
+    const mgrRange = await apiJson<ListTransactionsResponse>(
+      server.baseUrl,
+      "GET",
+      `/api/transactions?branchId=${seed.branch1Id}&fromDate=2026-12-02&toDate=2026-12-03&limit=3`,
+      mgrCookie,
+    );
+    expect(mgrRange.status).toBe(200);
+    expect(mgrRange.body.transactions.map((t) => t.id)).toEqual([
+      todayIds[3],
+      todayIds[2],
+      todayIds[1],
+    ]);
+    expect(mgrRange.body.nextBeforeId).toBe(todayIds[1]);
+    expect(mgrRange.body.transactions.some((t) => t.id === novBill.id)).toBe(
+      false,
+    );
+    expect(mgrRange.body.summary.billCount).toBe(5);
+    expect(mgrRange.body.summary.totalAmount).toBe(1200);
+    assertSummaryIdentities(mgrRange.body.summary);
+
+    const mgrRangePage2 = await apiJson<ListTransactionsResponse>(
+      server.baseUrl,
+      "GET",
+      `/api/transactions?branchId=${seed.branch1Id}&fromDate=2026-12-02&toDate=2026-12-03&limit=3&beforeId=${mgrRange.body.nextBeforeId}`,
+      mgrCookie,
+    );
+    expect(mgrRangePage2.status).toBe(200);
+    expect(mgrRangePage2.body.transactions.map((t) => t.id)).toEqual([
+      todayIds[0],
+      dec2Bill.id,
+    ]);
+    expect(mgrRangePage2.body.nextBeforeId).toBeNull();
+    expect(mgrRangePage2.body.summary).toEqual(mgrRange.body.summary);
+
+    // 4. Verify 009 indexes exist and SQLite query plan uses the covering summary index
+    const indexRows = db
+      .prepare(
+        `SELECT name FROM sqlite_master
+         WHERE type = 'index' AND tbl_name = 'transactions'`,
+      )
+      .all() as Array<{ name: string }>;
+    const indexNames = indexRows.map((r) => r.name);
+    expect(indexNames).toContain("idx_transactions_branch_date_summary");
+    expect(indexNames).toContain("idx_transactions_branch_method_date");
+
+    const planRows = db
+      .prepare(
+        `EXPLAIN QUERY PLAN
+         SELECT COALESCE(SUM(CASE WHEN t.voided_at IS NULL THEN t.amount ELSE 0 END), 0)
+         FROM transactions t
+         WHERE t.branch_id = ? AND t.business_date = ?`,
+      )
+      .all(seed.branch1Id, "2026-12-03") as Array<{ detail: string }>;
+    expect(
+      planRows.some((r) =>
+        r.detail.includes("idx_transactions_branch_date_summary"),
+      ),
+    ).toBe(true);
   });
 });
