@@ -90,3 +90,68 @@ export interface UpdateUserPayload {
   confirmMembershipReview?: boolean;
   reviewVersion?: string;
 }
+
+export interface Doctor {
+  id: number;
+  name: string;
+  specialty: string;
+  active: boolean;
+}
+
+export interface DoctorsListResponse {
+  doctors: Doctor[];
+}
+
+export interface DoctorMutationResponse {
+  doctor: Doctor;
+}
+
+export interface CreateDoctorPayload {
+  branchId: number;
+  name: string;
+  specialty: string;
+}
+
+export type ReservationStatus = "booked" | "completed" | "cancelled" | "no_show";
+
+export interface Reservation {
+  id: number;
+  reference: string;
+  doctorId: number;
+  patientName: string;
+  phone: string;
+  date: string;
+  time: string;
+  room: string | null;
+  status: ReservationStatus;
+}
+
+export interface ReservationsListResponse {
+  reservations: Reservation[];
+}
+
+export interface ReservationMutationResponse {
+  reservation: Reservation;
+}
+
+export interface ListReservationsParams {
+  branchId: number;
+  date?: string;
+  doctorId?: number;
+  status?: ReservationStatus;
+}
+
+export interface CreateReservationPayload {
+  branchId: number;
+  doctorId: number;
+  patientName: string;
+  phone: string;
+  date: string;
+  time: string;
+  room?: string | null;
+}
+
+export interface UpdateReservationStatusPayload {
+  branchId: number;
+  status: ReservationStatus;
+}

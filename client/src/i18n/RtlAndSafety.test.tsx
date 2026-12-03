@@ -166,6 +166,81 @@ describe("RTL readiness, mixed Arabic/English display, and static client safety 
     ).toBeInTheDocument();
   });
 
+  it("renders ReceptionScreen cleanly in dir='rtl' with dir='auto' names and dir='ltr' phones and references", async () => {
+    applyDocumentLocale("ar");
+    expect(document.documentElement.dir).toBe("rtl");
+
+    const b1 = makeBranch(1, "BR1", "الفرع الرئيسي Downtown");
+    const recUser = makeUser({
+      id: 5,
+      role: "receptionist",
+      fullName: "سارة Ali",
+      defaultBranchId: 1,
+      branches: [b1],
+    });
+
+    installFetchMock(async (call) => {
+      if (call.url === "/api/auth/me") {
+        return jsonResponse(200, { user: recUser });
+      }
+      if (call.url === "/api/branches") {
+        return jsonResponse(200, { branches: [b1], defaultBranchId: 1 });
+      }
+      if (call.url.startsWith("/api/doctors")) {
+        return jsonResponse(200, {
+          doctors: [
+            {
+              id: 1,
+              name: "د. سارة Ahmed",
+              specialty: "Cardiology قلب",
+              active: true,
+            },
+          ],
+        });
+      }
+      if (call.url.startsWith("/api/reservations")) {
+        return jsonResponse(200, {
+          reservations: [
+            {
+              id: 12,
+              reference: "BR1-2026-0012",
+              doctorId: 1,
+              patientName: "محمد Kareem",
+              phone: "01012345678",
+              date: "2026-12-03",
+              time: "14:30",
+              room: "Room أ",
+              status: "booked",
+            },
+          ],
+        });
+      }
+      return jsonResponse(200, { status: "ok", database: "connected" });
+    });
+
+    render(
+      <MemoryRouter initialEntries={["/"]}>
+        <AppShell />
+      </MemoryRouter>,
+    );
+
+    expect(
+      await screen.findByRole("heading", { name: messages.reception.pageTitle }),
+    ).toBeInTheDocument();
+
+    const patientName = await screen.findByText("محمد Kareem");
+    expect(patientName).toHaveAttribute("dir", "auto");
+    expect(screen.getByText("د. سارة Ahmed")).toHaveAttribute("dir", "auto");
+    expect(screen.getByText("01012345678")).toHaveAttribute("dir", "ltr");
+    expect(screen.getByText("BR1-2026-0012")).toHaveAttribute("dir", "ltr");
+    expect(
+      screen.getByLabelText(messages.reception.fields.patientName),
+    ).toHaveAttribute("dir", "auto");
+    expect(
+      screen.getByLabelText(messages.reception.fields.phone),
+    ).toHaveAttribute("dir", "ltr");
+  });
+
   it("contains zero forbidden physical-direction Tailwind classes, test imports, or browser storage calls in production client code", () => {
     const prodFiles = collectProductionSourceFiles(CLIENT_SRC_DIR);
     expect(prodFiles.length).toBeGreaterThan(5);

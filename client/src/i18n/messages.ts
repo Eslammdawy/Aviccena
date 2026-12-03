@@ -50,6 +50,66 @@ const VALIDATION_MESSAGE_MAP: Readonly<Record<string, string>> = {
     "Default branch cannot be removed from branch memberships.",
   "Managers cannot have branch memberships assigned":
     "Managers cannot have branch memberships assigned.",
+  "Doctor name contains invalid Unicode characters":
+    "Doctor name contains invalid characters.",
+  "Doctor name cannot contain control characters, tabs, or line breaks":
+    "Doctor name cannot contain control characters, tabs, or line breaks.",
+  "Doctor name cannot contain bidirectional control characters":
+    "Doctor name cannot contain directional control characters.",
+  "Doctor name cannot contain zero-width characters":
+    "Doctor name cannot contain invisible characters.",
+  "Doctor name must be between 2 and 100 characters":
+    "Doctor name must be between 2 and 100 characters.",
+  "Doctor name may contain only Arabic or Latin letters, spaces, and '.', \"'\", '’', '-', '(', ')'":
+    "Doctor name may contain only Arabic or Latin letters, spaces, and . ' ’ - ( ).",
+  "Doctor name must include at least one Arabic or Latin letter":
+    "Doctor name must include at least one Arabic or Latin letter.",
+  "Doctor specialty contains invalid Unicode characters":
+    "Specialty contains invalid characters.",
+  "Doctor specialty cannot contain control characters, tabs, or line breaks":
+    "Specialty cannot contain control characters, tabs, or line breaks.",
+  "Doctor specialty cannot contain bidirectional control characters":
+    "Specialty cannot contain directional control characters.",
+  "Doctor specialty cannot contain zero-width characters":
+    "Specialty cannot contain invisible characters.",
+  "Doctor specialty must be between 2 and 100 characters":
+    "Specialty must be between 2 and 100 characters.",
+  "Doctor specialty may contain only Arabic or Latin letters, spaces, and '.', \"'\", '’', '-', '(', ')', '/', '&', ','":
+    "Specialty may contain only Arabic or Latin letters, spaces, and . ' ’ - ( ) / & ,.",
+  "Doctor specialty must include at least one Arabic or Latin letter":
+    "Specialty must include at least one Arabic or Latin letter.",
+  "Patient name contains invalid Unicode characters":
+    "Patient name contains invalid characters.",
+  "Patient name cannot contain control characters, tabs, or line breaks":
+    "Patient name cannot contain control characters, tabs, or line breaks.",
+  "Patient name cannot contain bidirectional control characters":
+    "Patient name cannot contain directional control characters.",
+  "Patient name cannot contain zero-width characters":
+    "Patient name cannot contain invisible characters.",
+  "Patient name must be between 2 and 100 characters":
+    "Patient name must be between 2 and 100 characters.",
+  "Patient name may contain only Arabic or Latin letters, spaces, and '.', \"'\", '’', '-'":
+    "Patient name may contain only Arabic or Latin letters, spaces, and . ' ’ -.",
+  "Patient name must include at least one Arabic or Latin letter":
+    "Patient name must include at least one Arabic or Latin letter.",
+  "Phone number must be a valid Egyptian or international phone number":
+    "Enter a valid Egyptian or international phone number.",
+  "Room contains invalid Unicode characters":
+    "Room contains invalid characters.",
+  "Room cannot contain control characters, tabs, or line breaks":
+    "Room cannot contain control characters, tabs, or line breaks.",
+  "Room cannot contain bidirectional control characters":
+    "Room cannot contain directional control characters.",
+  "Room cannot contain zero-width characters":
+    "Room cannot contain invisible characters.",
+  "Room must be between 1 and 50 characters":
+    "Room must be between 1 and 50 characters.",
+  "Room may contain only Arabic or Latin letters, digits, spaces, and '-', '/', '.', '#', '(', ')'":
+    "Room may contain only Arabic or Latin letters, digits, spaces, and - / . # ( ).",
+  "Date must be in YYYY-MM-DD format": "Enter a valid date (YYYY-MM-DD).",
+  "Date must be a valid calendar date": "Enter a valid calendar date.",
+  "Time must be in 24-hour HH:MM format (00:00-23:59)":
+    "Enter a valid 24-hour time (HH:MM).",
 };
 
 export const messages = {
@@ -250,6 +310,145 @@ export const messages = {
     placeholder: "Select branch",
     singleBranchAriaLabel: "Assigned branch",
   },
+  reception: {
+    pageTitle: "Reception",
+    pageSubtitle:
+      "Manage today's appointments, add new bookings, and update visit statuses for the selected branch.",
+    bookingSectionTitle: "New booking",
+    scheduleSectionTitle: "Daily schedule",
+    fields: {
+      doctor: "Doctor",
+      selectDoctorPlaceholder: "Select a doctor",
+      date: "Date",
+      time: "Time",
+      patientName: "Patient name",
+      phone: "Phone number",
+      room: "Room (optional)",
+    },
+    buttons: {
+      addDoctor: "Add doctor",
+      bookAppointment: "Book appointment",
+      bookingInProgress: "Booking...",
+      previousDay: "Previous day",
+      today: "Today",
+      nextDay: "Next day",
+      complete: "Complete",
+      noShow: "No-show",
+      cancel: "Cancel",
+      reopen: "Reopen",
+      updatingStatus: "Updating...",
+    },
+    ariaActions: {
+      completeAt: (time: string) => `Complete booking at ${time}`,
+      noShowAt: (time: string) => `Mark no-show at ${time}`,
+      cancelAt: (time: string) => `Cancel booking at ${time}`,
+      reopenAt: (time: string) => `Reopen booking at ${time}`,
+    },
+    filters: {
+      dateLabel: "Schedule date",
+      doctorLabel: "Filter by doctor",
+      allDoctors: "All doctors",
+      statusLabel: "Filter by status",
+      allStatuses: "All statuses",
+    },
+    columns: {
+      time: "Time",
+      reference: "Reference",
+      patient: "Patient",
+      phone: "Phone",
+      doctor: "Doctor",
+      room: "Room",
+      status: "Status",
+      actions: "Actions",
+    },
+    statuses: {
+      booked: "Booked",
+      completed: "Completed",
+      cancelled: "Cancelled",
+      no_show: "No-show",
+    },
+    badges: {
+      newBooking: "New",
+      takenSlot: "Taken",
+      inactiveDoctor: "Inactive",
+      cancelledFinal: "Cancelled, final",
+    },
+    doctorOptionLabel: (name: string, specialty: string) =>
+      `${name} (${specialty})`,
+    inactiveDoctorOptionLabel: (name: string, specialty: string) =>
+      `${name} (${specialty}) — Inactive`,
+    inactiveDoctorFallback: "Inactive doctor",
+    noRoom: "—",
+    states: {
+      loadingDoctors: "Loading doctors...",
+      doctorsLoadError: "Unable to load doctors.",
+      noActiveDoctors:
+        "No active doctors in this branch yet. Add a doctor to start booking.",
+      selectedDoctorBecameInactive:
+        "The selected doctor is no longer active. Please choose another doctor.",
+      loadingSchedule: "Loading schedule...",
+      scheduleLoadError: "Unable to load schedule.",
+      emptySchedule: "No reservations found for this date and filter.",
+    },
+    notices: {
+      bookingCreatedPrefix: "Booking created for",
+      bookingCreatedAt: "at",
+      bookingCreatedReferenceLabel: "Reference",
+      bookingCreatedFiltersReset:
+        "Schedule filters were reset so the new booking is visible.",
+      slotTakenAnnouncement: (time: string) =>
+        `This slot at ${time} is already taken. The conflicting booking is highlighted in the schedule.`,
+      slotTakenNotFound:
+        "This slot is already taken, but the conflicting booking could not be found. Refresh the schedule and try again.",
+      statusUpdated: (statusLabel: string, time: string) =>
+        `Booking at ${time} marked as ${statusLabel}.`,
+      doctorAdded: "Doctor added and selected.",
+      doctorReloadFailedAfterAdd:
+        "Doctor was added, but the doctor list could not be refreshed. You can still select them.",
+    },
+    validation: {
+      doctorRequired: "Select a doctor.",
+      dateRequired: "Select a booking date.",
+      dateInvalid: "Enter a valid calendar date.",
+      dateInPast: "Booking date cannot be in the past.",
+      dateTooFarAhead: "Booking date cannot be more than one year ahead.",
+      timeRequired: "Enter a booking time.",
+      timeInvalid: "Enter a valid 24-hour time (HH:MM).",
+      patientNameRequired: "Patient name is required.",
+      phoneRequired: "Phone number is required.",
+      doctorNameRequired: "Doctor name is required.",
+      doctorSpecialtyRequired: "Doctor specialty is required.",
+    },
+    addDoctorDialog: {
+      title: "Add doctor",
+      nameLabel: "Doctor name",
+      specialtyLabel: "Specialty",
+      submit: "Add doctor",
+      submitting: "Adding...",
+    },
+    cancelDialog: {
+      title: "Cancel booking",
+      warning: "Cancelling this booking is permanent and cannot be undone.",
+      timeLabel: "Time",
+      doctorLabel: "Doctor",
+      keepButton: "Keep booking",
+      confirmButton: "Cancel booking",
+      submittingButton: "Cancelling...",
+    },
+    correctionDialog: {
+      title: "Confirm status change",
+      timeLabel: "Time",
+      doctorLabel: "Doctor",
+      confirmButton: "Confirm change",
+      submittingButton: "Updating...",
+      descriptions: {
+        completedToNoShow: "Change from completed to no-show.",
+        completedToBooked: "Change from completed to booked (reopen).",
+        noShowToCompleted: "Change from no-show to completed.",
+        noShowToBooked: "Change from no-show to booked (reopen).",
+      },
+    },
+  },
   errors: {
     INVALID_CREDENTIALS: "Invalid username or password.",
     UNAUTHENTICATED: "Your session ended. Please sign in again.",
@@ -283,10 +482,12 @@ export const messages = {
       "The selected doctor was not found in this branch. The doctor list has been refreshed.",
     DOCTOR_INACTIVE:
       "The selected doctor is inactive and cannot accept new reservations.",
+    DOCTOR_NAME_TAKEN:
+      "A doctor with this name already exists in this branch. If they are not in the list, a manager may need to reactivate them.",
     SLOT_TAKEN:
       "This doctor is already booked for the selected date and time.",
     INVALID_STATUS_TRANSITION:
-      "This reservation status change is not allowed. The schedule has been refreshed.",
+      "This booking was updated or cannot be changed. The schedule has been refreshed.",
     RESERVATION_HAS_PAYMENT:
       "Cannot cancel a reservation that has an active payment.",
     RESERVATION_CANCELLED:
@@ -352,6 +553,8 @@ export function mapApiErrorToMessage(error: ApiErrorInfo): string {
       return messages.errors.DOCTOR_NOT_FOUND;
     case "DOCTOR_INACTIVE":
       return messages.errors.DOCTOR_INACTIVE;
+    case "DOCTOR_NAME_TAKEN":
+      return messages.errors.DOCTOR_NAME_TAKEN;
     case "SLOT_TAKEN":
       return messages.errors.SLOT_TAKEN;
     case "INVALID_STATUS_TRANSITION":

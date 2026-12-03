@@ -3,6 +3,7 @@ import {
   useRef,
   type MouseEvent,
   type ReactNode,
+  type RefObject,
 } from "react";
 import { messages } from "../i18n/messages";
 
@@ -33,6 +34,8 @@ export interface ModalDialogProps {
   isBusy?: boolean;
   disableBackdropClose?: boolean;
   disableEscapeClose?: boolean;
+  initialFocusRef?: RefObject<HTMLElement | null>;
+  returnFocusRef?: RefObject<HTMLElement | null>;
   children: ReactNode;
 }
 
@@ -44,13 +47,19 @@ export function ModalDialog({
   isBusy = false,
   disableBackdropClose = false,
   disableEscapeClose = false,
+  initialFocusRef,
+  returnFocusRef,
   children,
 }: ModalDialogProps) {
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const previousActiveRef = useRef<HTMLElement | null>(null);
   const wasOpenRef = useRef(false);
   const onCloseRef = useRef(onClose);
+  const initialFocusRefHolder = useRef(initialFocusRef);
+  const returnFocusRefHolder = useRef(returnFocusRef);
   onCloseRef.current = onClose;
+  initialFocusRefHolder.current = initialFocusRef;
+  returnFocusRefHolder.current = returnFocusRef;
 
   useEffect(() => {
     if (isOpen && !wasOpenRef.current) {
@@ -62,18 +71,31 @@ export function ModalDialog({
 
       const dialog = dialogRef.current;
       if (dialog) {
-        const focusable = getFocusableElements(dialog);
-        const first = focusable[0] ?? dialog;
-        first.focus();
+        const preferred = initialFocusRefHolder.current?.current;
+        if (
+          preferred &&
+          preferred.isConnected &&
+          !preferred.hasAttribute("disabled") &&
+          dialog.contains(preferred)
+        ) {
+          preferred.focus();
+        } else {
+          const focusable = getFocusableElements(dialog);
+          const first = focusable[0] ?? dialog;
+          first.focus();
+        }
       }
       return;
     }
 
     if (!isOpen && wasOpenRef.current) {
       wasOpenRef.current = false;
+      const returnTarget = returnFocusRefHolder.current?.current;
       const previous = previousActiveRef.current;
       previousActiveRef.current = null;
-      if (previous && previous.isConnected) {
+      if (returnTarget && returnTarget.isConnected) {
+        returnTarget.focus();
+      } else if (previous && previous.isConnected) {
         previous.focus();
       }
     }

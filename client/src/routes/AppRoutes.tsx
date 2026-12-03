@@ -5,8 +5,9 @@ import { BranchProvider } from "../branch/BranchContext";
 import { messages } from "../i18n/messages";
 import { ChangePasswordScreen } from "../screens/ChangePasswordScreen";
 import { LoginScreen } from "../screens/LoginScreen";
+import { ReceptionScreen } from "../screens/ReceptionScreen";
 import { UsersScreen } from "../screens/UsersScreen";
-import { WorkspaceHome, WorkspaceShell } from "../screens/WorkspaceShell";
+import { WorkspaceShell } from "../screens/WorkspaceShell";
 
 function SessionLoadingScreen({
   isVerifyingBfcache,
@@ -163,7 +164,7 @@ export function AppRoutes({ workspaceHome }: AppRoutesProps) {
       <Route path="/login" element={<LoginRoute />} />
       <Route path="/change-password" element={<ChangePasswordRoute />} />
       <Route path="/" element={<ProtectedWorkspaceRoute />}>
-        <Route index element={workspaceHome ?? <WorkspaceHome />} />
+        <Route index element={workspaceHome ?? <ReceptionScreen />} />
         <Route
           path="users"
           element={

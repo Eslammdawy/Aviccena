@@ -172,6 +172,7 @@ export async function apiRequest<T>(
         } else if (
           response.status === 403 &&
           code === "FORBIDDEN" &&
+          serverMessage !== "Only a manager can make this status change" &&
           (options.scopedBranchId !== undefined || /branch/i.test(serverMessage))
         ) {
           registeredAuthHandlers.onBranchForbidden?.(options.scopedBranchId);

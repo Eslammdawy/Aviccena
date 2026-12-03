@@ -89,7 +89,7 @@ export function WorkspaceShell({ children }: { children?: ReactNode }) {
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
       <header className="border-b border-slate-200 bg-white">
-        <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-4 px-6 py-4">
+        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4 px-6 py-4">
           <div className="flex flex-wrap items-center gap-4">
             <h1 className="text-base font-semibold text-slate-900">
               {messages.app.name}
@@ -162,7 +162,7 @@ export function WorkspaceShell({ children }: { children?: ReactNode }) {
         </div>
       </header>
 
-      <main className="mx-auto max-w-5xl space-y-4 px-6 py-6">
+      <main className="mx-auto max-w-7xl space-y-4 px-6 py-6">
         {connectionLost ? (
           <div
             role="status"
