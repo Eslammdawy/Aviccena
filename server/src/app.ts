@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import type Database from "better-sqlite3";
 import express, { type Express, type Router } from "express";
 import { createPasswordService, type PasswordService } from "./auth/password.js";
@@ -43,6 +45,7 @@ export interface CreateAppOptions {
   sessionPruneIntervalMs?: number;
   pruneRetentionDays?: number;
   pruneBatchSize?: number;
+  clientDistDir?: string;
   /**
    * Optional test-only hook for mounting extra `/api` routes inside the real
    * middleware pipeline. Never pass or trigger based on environment variables.
@@ -172,6 +175,45 @@ export function createApp(
     const extraRouter = express.Router();
     options.extraApiRoutes(extraRouter, { db });
     app.use("/api", extraRouter);
+  }
+
+  if (options.clientDistDir !== undefined) {
+    const resolvedClientDistDir = path.resolve(options.clientDistDir);
+    const indexHtmlPath = path.join(resolvedClientDistDir, "index.html");
+    if (!fs.existsSync(indexHtmlPath)) {
+      throw new Error(
+        `Client build index.html not found at ${indexHtmlPath}`,
+      );
+    }
+
+    const staticMiddleware = express.static(resolvedClientDistDir, {
+      index: false,
+    });
+
+    app.use((req, res, next) => {
+      if (req.path === "/api" || req.path.startsWith("/api/")) {
+        next();
+        return;
+      }
+      staticMiddleware(req, res, next);
+    });
+
+    app.use((req, res, next) => {
+      if (req.path === "/api" || req.path.startsWith("/api/")) {
+        next();
+        return;
+      }
+      if (req.method !== "GET" && req.method !== "HEAD") {
+        next();
+        return;
+      }
+      res.setHeader("Cache-Control", "no-store");
+      res.sendFile(indexHtmlPath, (err) => {
+        if (err) {
+          next(err);
+        }
+      });
+    });
   }
 
   app.use(notFoundHandler);

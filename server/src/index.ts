@@ -1,7 +1,13 @@
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { createApp, disposeApp } from "./app.js";
 import { env } from "./config/env.js";
 import { openDatabase } from "./db/connection.js";
 import { assertMigrationsUpToDate, resolveDefaultMigrationsDir } from "./db/migrator.js";
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const defaultClientDistDir = path.resolve(__dirname, "../..", "client", "dist");
 
 const db = openDatabase(env.DATABASE_PATH);
 
@@ -20,6 +26,8 @@ const app = createApp(db, {
   nodeEnv: env.NODE_ENV,
   allowedOrigins: env.ALLOWED_ORIGINS,
   trustProxy: env.TRUST_PROXY,
+  clientDistDir:
+    env.NODE_ENV === "production" ? defaultClientDistDir : undefined,
   sessionConfig: {
     idleTimeoutMs: env.SESSION_IDLE_TIMEOUT_MINUTES * 60 * 1000,
     absoluteTimeoutMs: env.SESSION_ABSOLUTE_TIMEOUT_HOURS * 60 * 60 * 1000,

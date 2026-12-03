@@ -18,7 +18,7 @@
     "seed": "npm run seed --workspace=@avicenna/server",
     "create-manager": "npm run create-manager --workspace=@avicenna/server",
     "create-manager:prod": "npm run create-manager:prod --workspace=@avicenna/server",
-    "test": "npm test --workspace=@avicenna/server",
+    "test": "npm test --workspace=@avicenna/server && npm test --workspace=@avicenna/client",
     "typecheck": "npm run typecheck --workspace=@avicenna/server && npm run typecheck --workspace=@avicenna/client"
   },
   "devDependencies": {

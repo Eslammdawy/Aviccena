@@ -6,14 +6,19 @@ import type Database from "better-sqlite3";
 import express from "express";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
-import { createApp } from "./app.js";
+import { createApp, disposeApp } from "./app.js";
+import { getSessionCookieName } from "./auth/cookies.js";
+import { createSession } from "./auth/sessions.js";
 import { openDatabase } from "./db/connection.js";
+import { resolveDefaultMigrationsDir, runMigrations } from "./db/migrator.js";
 import {
   AppError,
   createErrorHandler,
   notFoundHandler,
 } from "./middleware/errorHandler.js";
 import { requestLogger } from "./middleware/requestLogger.js";
+import { findUnprotectedBranchRoutes } from "./middleware/routeAudit.js";
+import { formatCairoIsoTimestamp } from "./utils/time.js";
 
 interface RunningServer {
   baseUrl: string;
@@ -339,5 +344,142 @@ describe("createApp, request logging, and error handling", () => {
     expect(next).toHaveBeenCalledWith(err);
     expect(status).not.toHaveBeenCalled();
     expect(logError).not.toHaveBeenCalled();
+  });
+
+  it("serves built client assets and SPA index.html fallback in production without /api fallthrough", async () => {
+    const db = createTempDb();
+    runMigrations(db, resolveDefaultMigrationsDir());
+
+    const now = new Date();
+    const nowIso = formatCairoIsoTimestamp(now);
+    const userInfo = db
+      .prepare(
+        `INSERT INTO users (
+           username,
+           full_name,
+           password_hash,
+           role,
+           branch_id,
+           active,
+           must_change_password,
+           created_at,
+           updated_at
+         ) VALUES ('manager1', 'Manager One', '$scrypt$n=131072,r=8,p=1$AAAA$BBBB', 'manager', NULL, 1, 0, ?, ?)`,
+      )
+      .run(nowIso, nowIso);
+    const session = createSession(
+      db,
+      Number(userInfo.lastInsertRowid),
+      {
+        idleTimeoutMs: 30 * 60 * 1000,
+        absoluteTimeoutMs: 12 * 60 * 60 * 1000,
+      },
+      () => now,
+    );
+
+    const clientDistDir = fs.mkdtempSync(
+      path.join(os.tmpdir(), "avicenna-client-dist-"),
+    );
+    tempDirs.push(clientDistDir);
+    fs.mkdirSync(path.join(clientDistDir, "assets"), { recursive: true });
+    fs.writeFileSync(
+      path.join(clientDistDir, "index.html"),
+      "<!doctype html><html><body>Avicenna SPA</body></html>",
+      "utf8",
+    );
+    fs.writeFileSync(
+      path.join(clientDistDir, "assets", "app.js"),
+      "console.log('avicenna');",
+      "utf8",
+    );
+
+    const app = createApp(db, {
+      nodeEnv: "production",
+      allowedOrigins: ["https://pos.avicenna.local"],
+      clientDistDir,
+      enableRequestLogging: false,
+      sessionPruneIntervalMs: 0,
+    });
+    expect(findUnprotectedBranchRoutes(app)).toEqual([]);
+
+    const srv = await startTestServer(app);
+    servers.push(srv);
+
+    try {
+      for (const spaRoute of ["/", "/login", "/change-password"]) {
+        const res = await fetch(`${srv.baseUrl}${spaRoute}`);
+        expect(res.status).toBe(200);
+        expect(res.headers.get("content-type")).toContain("text/html");
+        expect(res.headers.get("cache-control")).toBe("no-store");
+        await expect(res.text()).resolves.toContain("Avicenna SPA");
+      }
+
+      const assetRes = await fetch(`${srv.baseUrl}/assets/app.js`);
+      expect(assetRes.status).toBe(200);
+      await expect(assetRes.text()).resolves.toContain("console.log('avicenna')");
+
+      const rootApiRes = await fetch(`${srv.baseUrl}/api`);
+      expect(rootApiRes.status).toBe(401);
+      await expect(rootApiRes.json()).resolves.toEqual({
+        error: {
+          code: "UNAUTHENTICATED",
+          message: "Authentication required",
+        },
+      });
+
+      const unauthApiRes = await fetch(`${srv.baseUrl}/api/does-not-exist`);
+      expect(unauthApiRes.status).toBe(401);
+      await expect(unauthApiRes.json()).resolves.toEqual({
+        error: {
+          code: "UNAUTHENTICATED",
+          message: "Authentication required",
+        },
+      });
+
+      const cookieName = getSessionCookieName(true);
+      const authApiRes = await fetch(`${srv.baseUrl}/api/does-not-exist`, {
+        headers: {
+          cookie: `${cookieName}=${encodeURIComponent(session.token)}`,
+        },
+      });
+      expect(authApiRes.status).toBe(404);
+      await expect(authApiRes.json()).resolves.toEqual({
+        error: {
+          code: "NOT_FOUND",
+          message: "Route not found: GET /api/does-not-exist",
+        },
+      });
+
+      const postSpaRes = await fetch(`${srv.baseUrl}/change-password`, {
+        method: "POST",
+      });
+      expect(postSpaRes.status).toBe(404);
+      await expect(postSpaRes.json()).resolves.toEqual({
+        error: {
+          code: "NOT_FOUND",
+          message: "Route not found: POST /change-password",
+        },
+      });
+    } finally {
+      disposeApp(app);
+    }
+  });
+
+  it("throws when clientDistDir is missing index.html", () => {
+    const db = createTempDb();
+    const emptyDir = fs.mkdtempSync(
+      path.join(os.tmpdir(), "avicenna-empty-dist-"),
+    );
+    tempDirs.push(emptyDir);
+
+    expect(() =>
+      createApp(db, {
+        nodeEnv: "production",
+        allowedOrigins: ["https://pos.avicenna.local"],
+        clientDistDir: emptyDir,
+        enableRequestLogging: false,
+        sessionPruneIntervalMs: 0,
+      }),
+    ).toThrow(/index\.html/i);
   });
 });
