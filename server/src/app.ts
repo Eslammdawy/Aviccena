@@ -26,6 +26,7 @@ import { createOriginCheckMiddleware } from "./middleware/originCheck.js";
 import { requestLogger } from "./middleware/requestLogger.js";
 import { createAuthRouter } from "./routes/auth.js";
 import { createBranchesRouter } from "./routes/branches.js";
+import { createDoctorsRouter } from "./routes/doctors.js";
 import { createUsersRouter } from "./routes/users.js";
 
 const DEFAULT_SESSION_PRUNE_INTERVAL_MS = 60 * 60 * 1000;
@@ -171,6 +172,14 @@ export function createApp(
   );
 
   app.use("/api/branches", createBranchesRouter());
+  app.use(
+    "/api/doctors",
+    createDoctorsRouter({
+      db,
+      now,
+      auditWriter: options.auditWriter,
+    }),
+  );
   app.use(
     "/api/users",
     createUsersRouter({

@@ -1,6 +1,6 @@
 # Database Schema & Domain Rules
 
-This document describes the core SQLite schema, protection triggers, multi-branch memberships, server-side sessions, and user-management DB guards introduced in `server/src/db/migrations/001_business_tables.sql`, `server/src/db/migrations/002_prevent_reservation_delete.sql`, `server/src/db/migrations/003_user_branches.sql`, `server/src/db/migrations/004_sessions.sql`, and `server/src/db/migrations/005_user_management_guards.sql`, along with its invariants, timestamp conventions, and the shared `calculateSplit` helper.
+This document describes the core SQLite schema, protection triggers, multi-branch memberships, server-side sessions, user-management DB guards, and doctor DB guards introduced in `server/src/db/migrations/001_business_tables.sql`, `server/src/db/migrations/002_prevent_reservation_delete.sql`, `server/src/db/migrations/003_user_branches.sql`, `server/src/db/migrations/004_sessions.sql`, `server/src/db/migrations/005_user_management_guards.sql`, and `server/src/db/migrations/006_doctor_guards.sql`, along with its invariants, timestamp conventions, and the shared `calculateSplit` helper.
 
 ## SQLite Connection Pragmas
 
@@ -44,6 +44,13 @@ All 9 tables use SQLite `STRICT` mode and `ON UPDATE RESTRICT ON DELETE RESTRICT
    - Reservation and transaction branch/doctor matching rules always validate against the record's own `branch_id`, even when created or voided by a manager.
 3. **`doctors`** (`id`, `branch_id`, `name`, `specialty`, `active`, `created_at`, `updated_at`)
    - Exposes `UNIQUE (id, branch_id)` so child tables enforce branch consistency via composite foreign keys.
+   - **Validation rule (`server/src/schemas/doctors.ts`)**: Doctor `name` and `specialty` collapse Unicode whitespace runs to single spaces, trim, normalize to NFC, enforce 2–100 code points, reject control/tab/line-break/bidi/zero-width/unpaired-surrogate characters and digits, require at least one Arabic or Latin letter (allowing combining marks and non-repeated internal tatweel), and permit `. ' ’ - ( )` in `name` plus `/ & ,` in `specialty`.
+   - `006_doctor_guards.sql` adds:
+     - Pre-index duplicate check that aborts migration with a clear error listing duplicate doctor `id`s if any branch already contains case-insensitive duplicate names (never modifying data).
+     - `idx_doctors_branch_name_nocase`: `UNIQUE INDEX` on `(branch_id, name COLLATE NOCASE)` enforcing unique doctor names per branch ignoring letter case (mapped to `409 DOCTOR_NAME_TAKEN` in the doctors API).
+     - `doctors_before_delete`: raises `ABORT` (`'Doctors cannot be deleted; deactivate instead'`), blocking `DELETE` as well as conflict-driven `INSERT OR REPLACE` and `UPDATE OR REPLACE` removals via `PRAGMA recursive_triggers = ON`.
+     - `doctors_lock_identity_before_update`: makes `doctors.id` and `doctors.branch_id` immutable on `UPDATE`.
+   - **Deactivation guard & Step 3.3 TODO**: `PATCH /api/doctors/:id` checks inside a `BEGIN IMMEDIATE` transaction and rejects `active: false` with `409 DOCTOR_HAS_UPCOMING_BOOKINGS` (returning only `{ upcomingBookingsCount }` and never patient/reservation details) if the doctor has any `status = 'booked'` reservation with `date >= today` in `Africa/Cairo` (past booked reservations, `completed`/`cancelled`/`no_show` reservations, and existing transactions never block deactivation). **TODO (Step 3.3)**: Reservation creation must verify `doctors.active = 1` inside its own `BEGIN IMMEDIATE` transaction and refuse inactive doctors with a clear error so a booking cannot race with deactivation.
 4. **`reservations`** (`id`, `reference`, `branch_id`, `doctor_id`, `patient_name`, `phone`, `date`, `time`, `room`, `status`, `created_by`, `created_at`, `updated_at`)
    - Surrogate `id` is internal; `reference` is the user-facing identifier (`COLLATE NOCASE UNIQUE`).
    - `room` is nullable (`NULL` or non-blank text).
@@ -73,7 +80,7 @@ All 9 tables use SQLite `STRICT` mode and `ON UPDATE RESTRICT ON DELETE RESTRICT
    - `entity_id` is nullable `TEXT` (holds numeric IDs, references, or composite keys).
    - `details` is nullable JSON (`details IS NULL OR json_valid(details) = 1`).
    - Strictly append-only (`BEFORE INSERT` blocks replacing existing `id`; `BEFORE UPDATE` and `BEFORE DELETE` raise `ABORT`).
-   - **Shared audit writer & conventions (`server/src/db/audit.ts`)**: All audit entries must go through `writeAuditLog()` (or `tryWriteAuditLog()` for non-fatal failure/block logging) inside the same transaction as any state change, using singular `entity` names (`"user"`, `"auth"`), `"<entity>.<past_tense>"` actions, and strict per-action allow-listed `details` schemas. Never write passwords, hashes, tokens, IP addresses, usernames (outside `user.created`), full names, or patient data to `details`. Authorization denials (`401 UNAUTHENTICATED`, `403 PASSWORD_CHANGE_REQUIRED`, `403 FORBIDDEN`, and cross-branch `404 NOT_FOUND`) never write to `audit_log` or update `sessions`; they are recorded in server request logs with `user=<id|anonymous> code=<ERROR_CODE>` (if repeated-denial alerting is added later, it must use in-memory counters or server logs, never the append-only `audit_log` table).
+   - **Shared audit writer & conventions (`server/src/db/audit.ts`)**: All audit entries must go through `writeAuditLog()` (or `tryWriteAuditLog()` for non-fatal failure/block logging) inside the same transaction as any state change, using singular `entity` names (`"user"`, `"auth"`, `"doctor"`), `"<entity>.<past_tense>"` actions, and strict per-action allow-listed `details` schemas. Never write passwords, hashes, tokens, IP addresses, usernames (outside `user.created`), full names, doctor names/specialties, or patient data to `details`. Authorization denials (`401 UNAUTHENTICATED`, `403 PASSWORD_CHANGE_REQUIRED`, `403 FORBIDDEN`, and cross-branch `404 NOT_FOUND`) never write to `audit_log` or update `sessions`; they are recorded in server request logs with `user=<id|anonymous> code=<ERROR_CODE>` (if repeated-denial alerting is added later, it must use in-memory counters or server logs, never the append-only `audit_log` table).
    - **Allow-listed audit actions & `details` keys**:
      - `"user.created"` (`entity: "user"`, `entity_id`: user ID, `user_id`: actor or `NULL`): `{ source: "cli:create-manager" | "api", username, role, must_change_password, defaultBranchId?, branchIds? }`.
      - `"user.updated"` (`entity: "user"`, `entity_id`: user ID, `user_id`: actor): `{ changedFields: ("fullName" | "defaultBranchId")[], defaultBranchId?, revokedSessionCount }`.
@@ -89,6 +96,10 @@ All 9 tables use SQLite `STRICT` mode and `ON UPDATE RESTRICT ON DELETE RESTRICT
      - `"user.password_changed"` (`entity: "user"`, `entity_id`: user ID, `user_id`: user ID): `{ revokedSessionCount, mustChangePasswordCleared }` (written in the same transaction as the password change and session rotation).
      - `"auth.password_change_failed"` (`entity: "auth"`, `entity_id`: user ID, `user_id`: user ID): `{ reason: "wrong_current_password" | "policy_rejected" | "reused_password" }`.
      - `"auth.password_change_blocked"` (`entity: "auth"`, `entity_id`: user ID, `user_id`: user ID): `{ bucket: "ip_user" | "ip" | "user" }` (recorded once per bucket key per rate-limit window).
+     - `"doctor.created"` (`entity: "doctor"`, `entity_id`: doctor ID, `user_id`: actor): `{ branchId }`.
+     - `"doctor.updated"` (`entity: "doctor"`, `entity_id`: doctor ID, `user_id`: actor): `{ branchId, changedFields: ("name" | "specialty")[] }` (canonical field order `["name", "specialty"]`).
+     - `"doctor.deactivated"` (`entity: "doctor"`, `entity_id`: doctor ID, `user_id`: actor): `{ branchId }`.
+     - `"doctor.reactivated"` (`entity: "doctor"`, `entity_id`: doctor ID, `user_id`: actor): `{ branchId }`.
 7. **`counters`** (`branch_id`, `entity`, `year`, `last_number`)
    - Composite `PRIMARY KEY (branch_id, entity, year)`, `entity IN ('reservation', 'transaction')`, `year` in `2000..9999`, `last_number >= 0`.
    - Triggers block deleting counters, modifying the composite primary key, or decreasing `last_number` (so references are never reused). Standard `INSERT ... ON CONFLICT DO UPDATE SET last_number = counters.last_number + 1` upserts work cleanly.

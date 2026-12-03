@@ -1,5 +1,6 @@
 import type Database from "better-sqlite3";
 import { z } from "zod";
+import { branchIdNumberSchema } from "../schemas/domain.js";
 import { formatCairoIsoTimestamp } from "../utils/time.js";
 
 const userCreatedDetailsSchema = z
@@ -108,6 +109,44 @@ const authPasswordChangeBlockedDetailsSchema = z
   })
   .strict();
 
+const doctorCreatedDetailsSchema = z
+  .object({
+    branchId: branchIdNumberSchema,
+  })
+  .strict();
+
+const DOCTOR_UPDATED_FIELDS = ["name", "specialty"] as const;
+
+const doctorUpdatedDetailsSchema = z
+  .object({
+    branchId: branchIdNumberSchema,
+    changedFields: z
+      .array(z.enum(DOCTOR_UPDATED_FIELDS))
+      .min(1)
+      .refine((fields) => {
+        const canonical = DOCTOR_UPDATED_FIELDS.filter((field) =>
+          fields.includes(field),
+        );
+        return (
+          fields.length === canonical.length &&
+          fields.every((field, index) => field === canonical[index])
+        );
+      }, "changedFields must be unique and in canonical order ['name', 'specialty']"),
+  })
+  .strict();
+
+const doctorDeactivatedDetailsSchema = z
+  .object({
+    branchId: branchIdNumberSchema,
+  })
+  .strict();
+
+const doctorReactivatedDetailsSchema = z
+  .object({
+    branchId: branchIdNumberSchema,
+  })
+  .strict();
+
 const AUDIT_ACTION_SPECS = {
   "user.created": {
     entity: "user",
@@ -164,6 +203,22 @@ const AUDIT_ACTION_SPECS = {
   "auth.password_change_blocked": {
     entity: "auth",
     detailsSchema: authPasswordChangeBlockedDetailsSchema,
+  },
+  "doctor.created": {
+    entity: "doctor",
+    detailsSchema: doctorCreatedDetailsSchema,
+  },
+  "doctor.updated": {
+    entity: "doctor",
+    detailsSchema: doctorUpdatedDetailsSchema,
+  },
+  "doctor.deactivated": {
+    entity: "doctor",
+    detailsSchema: doctorDeactivatedDetailsSchema,
+  },
+  "doctor.reactivated": {
+    entity: "doctor",
+    detailsSchema: doctorReactivatedDetailsSchema,
   },
 } as const;
 
