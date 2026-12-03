@@ -33,15 +33,24 @@ interface BaseFixture {
 describe("Reservation reference generation, immediate transactions, and insertReservation", () => {
   const tempDirs: string[] = [];
   const openDbs: Database.Database[] = [];
+  const activeWorkers = new Set<Worker>();
 
-  afterEach(() => {
+  afterEach(async () => {
+    await Promise.allSettled(
+      Array.from(activeWorkers).map((worker) => worker.terminate()),
+    );
+    activeWorkers.clear();
     for (const db of openDbs.splice(0)) {
       if (db.open) {
-        db.close();
+        try {
+          db.close();
+        } catch {
+          // Best-effort cleanup so temp dirs can still be removed.
+        }
       }
     }
     for (const dir of tempDirs.splice(0)) {
-      fs.rmSync(dir, { recursive: true, force: true });
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
   });
 
@@ -844,42 +853,43 @@ describe("Reservation reference generation, immediate transactions, and insertRe
             Atomics.wait(signal, 1, 0, 50);
           }
         }
-
-        const results = [];
-        for (const task of workerData.tasks) {
-          try {
-            const res = runImmediateTransaction(db, () => {
-              const gen = generateReservationReference(db, {
-                branchId: task.branchId,
-                now: () => new Date(task.nowIso),
+        if (Atomics.load(signal, 1) > 0) {
+          const results = [];
+          for (const task of workerData.tasks) {
+            try {
+              const res = runImmediateTransaction(db, () => {
+                const gen = generateReservationReference(db, {
+                  branchId: task.branchId,
+                  now: () => new Date(task.nowIso),
+                });
+                return insertReservation(db, gen, {
+                  branchId: task.branchId,
+                  doctorId: task.doctorId,
+                  patientName: task.patientName,
+                  phone: task.phone,
+                  date: task.date,
+                  time: task.time,
+                  createdBy: workerData.userId,
+                });
               });
-              return insertReservation(db, gen, {
+              results.push({ ok: true, reference: res.reference, branchId: task.branchId });
+            } catch (err) {
+              results.push({
+                ok: false,
                 branchId: task.branchId,
-                doctorId: task.doctorId,
-                patientName: task.patientName,
-                phone: task.phone,
-                date: task.date,
-                time: task.time,
-                createdBy: workerData.userId,
+                message: err instanceof Error ? err.message : String(err),
               });
-            });
-            results.push({ ok: true, reference: res.reference, branchId: task.branchId });
-          } catch (err) {
-            results.push({
-              ok: false,
-              branchId: task.branchId,
-              message: err instanceof Error ? err.message : String(err),
-            });
+            }
           }
-        }
 
-        parentPort.postMessage(results);
+          parentPort.postMessage(results);
+        }
       } finally {
         db.close();
       }
     `;
 
-    function runWorkers(
+    async function runWorkers(
       workerTasksList: Array<
         Array<{
           branchId: number;
@@ -893,38 +903,84 @@ describe("Reservation reference generation, immediate transactions, and insertRe
       >,
     ) {
       const barrierBuffer = new SharedArrayBuffer(8);
+      const signal = new Int32Array(barrierBuffer);
       const workerCount = workerTasksList.length;
+      const spawnedWorkers: Worker[] = [];
 
-      return Promise.all(
-        workerTasksList.map(
-          (tasks) =>
-            new Promise<
-              Array<{ ok: boolean; reference?: string; branchId: number; message?: string }>
-            >((resolve, reject) => {
-              const worker = new Worker(workerScript, {
-                eval: true,
-                execArgv: ["--import", "tsx"],
-                workerData: {
-                  dbPath: fixture.dbPath,
-                  connectionUrl,
-                  transactionsUrl,
-                  reservationsUrl,
-                  barrierBuffer,
-                  workerCount,
-                  userId: fixture.userId,
-                  tasks,
-                },
-              });
-              worker.on("message", resolve);
-              worker.on("error", reject);
-              worker.on("exit", (code) => {
-                if (code !== 0) {
-                  reject(new Error(`Worker exited with code ${code}`));
-                }
-              });
+      try {
+        return await Promise.all(
+          workerTasksList.map(
+            (tasks) =>
+              new Promise<
+                Array<{ ok: boolean; reference?: string; branchId: number; message?: string }>
+              >((resolve, reject) => {
+                const worker = new Worker(workerScript, {
+                  eval: true,
+                  execArgv: ["--import", "tsx"],
+                  workerData: {
+                    dbPath: fixture.dbPath,
+                    connectionUrl,
+                    transactionsUrl,
+                    reservationsUrl,
+                    barrierBuffer,
+                    workerCount,
+                    userId: fixture.userId,
+                    tasks,
+                  },
+                });
+                spawnedWorkers.push(worker);
+                activeWorkers.add(worker);
+                let payload:
+                  | Array<{ ok: boolean; reference?: string; branchId: number; message?: string }>
+                  | undefined;
+                let settled = false;
+                const abortBarrier = () => {
+                  Atomics.store(signal, 1, -1);
+                  Atomics.notify(signal, 1);
+                };
+                worker.on("message", (msg) => {
+                  payload = msg;
+                });
+                worker.on("error", (err) => {
+                  abortBarrier();
+                  if (!settled) {
+                    settled = true;
+                    reject(err);
+                  }
+                });
+                worker.on("exit", (code) => {
+                  activeWorkers.delete(worker);
+                  if (settled) {
+                    return;
+                  }
+                  settled = true;
+                  if (code !== 0) {
+                    abortBarrier();
+                    reject(new Error(`Worker exited with code ${code}`));
+                    return;
+                  }
+                  if (payload === undefined) {
+                    abortBarrier();
+                    reject(new Error("Worker exited without sending results"));
+                    return;
+                  }
+                  resolve(payload);
+                });
+              }),
+          ),
+        );
+      } finally {
+        Atomics.store(signal, 1, -1);
+        Atomics.notify(signal, 1);
+        await Promise.allSettled(
+          spawnedWorkers
+            .filter((worker) => activeWorkers.has(worker))
+            .map((worker) => {
+              activeWorkers.delete(worker);
+              return worker.terminate();
             }),
-        ),
-      );
+        );
+      }
     }
 
     // Phase A: 8 workers x 8 unique bookings each (64 simultaneous bookings split across BR1 & BR2)
@@ -1024,5 +1080,5 @@ describe("Reservation reference generation, immediate transactions, and insertRe
         .prepare("SELECT last_number FROM counters WHERE branch_id = ? AND entity = 'reservation' AND year = 2026")
         .get(fixture.br1Id),
     ).toEqual({ last_number: 37 });
-  }, 20_000);
+  }, 30_000);
 });

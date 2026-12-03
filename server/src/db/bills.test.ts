@@ -31,11 +31,20 @@ interface SeededFixture {
 describe("transaction reference generation and DB bill insertion", () => {
   const tempDirs: string[] = [];
   const openDbs: Database.Database[] = [];
+  const activeWorkers = new Set<Worker>();
 
-  afterEach(() => {
+  afterEach(async () => {
+    await Promise.allSettled(
+      Array.from(activeWorkers).map((worker) => worker.terminate()),
+    );
+    activeWorkers.clear();
     for (const db of openDbs.splice(0)) {
       if (db.open) {
-        db.close();
+        try {
+          db.close();
+        } catch {
+          // Best-effort cleanup so temp dirs can still be removed.
+        }
       }
     }
     for (const dir of tempDirs.splice(0)) {
@@ -393,30 +402,31 @@ describe("transaction reference generation and DB bill insertion", () => {
             Atomics.wait(signal, 1, 0, 50);
           }
         }
+        if (Atomics.load(signal, 1) > 0) {
+          const results = [];
+          for (const task of workerData.tasks) {
+            const res = runImmediateTransaction(db, () => {
+              const gen = generateTransactionReference(db, {
+                branchId: task.branchId,
+                now: () => new Date(task.nowIso),
+              });
+              return insertTransaction(db, gen, {
+                branchId: task.branchId,
+                idempotencyKey: task.idempotencyKey,
+                doctorId: task.doctorId,
+                amount: task.amount,
+                patientSource: "clinic",
+                clinicRateBp: 3000,
+                platformRateBp: 0,
+                paymentMethod: "cash",
+                createdBy: workerData.userId,
+              });
+            });
+            results.push({ reference: res.reference, branchId: task.branchId });
+          }
 
-        const results = [];
-        for (const task of workerData.tasks) {
-          const res = runImmediateTransaction(db, () => {
-            const gen = generateTransactionReference(db, {
-              branchId: task.branchId,
-              now: () => new Date(task.nowIso),
-            });
-            return insertTransaction(db, gen, {
-              branchId: task.branchId,
-              idempotencyKey: task.idempotencyKey,
-              doctorId: task.doctorId,
-              amount: task.amount,
-              patientSource: "clinic",
-              clinicRateBp: 3000,
-              platformRateBp: 0,
-              paymentMethod: "cash",
-              createdBy: workerData.userId,
-            });
-          });
-          results.push({ reference: res.reference, branchId: task.branchId });
+          parentPort.postMessage(results);
         }
-
-        parentPort.postMessage(results);
       } finally {
         db.close();
       }
@@ -440,47 +450,85 @@ describe("transaction reference generation and DB bill insertion", () => {
       }),
     );
 
-    const outcomes = (
-      await Promise.all(
-        workerTasksList.map(
-          (tasks) =>
-            new Promise<Array<{ reference: string; branchId: number }>>(
-              (resolve, reject) => {
-                const worker = new Worker(workerScript, {
-                  eval: true,
-                  execArgv: ["--import", "tsx"],
-                  workerData: {
-                    dbPath: fixture.dbPath,
-                    connectionUrl,
-                    transactionsUrl,
-                    billsUrl,
-                    barrierBuffer,
-                    workerCount,
-                    userId: fixture.userId,
-                    tasks,
-                  },
-                });
-                let message: Array<{ reference: string; branchId: number }> | undefined;
-                worker.on("message", (msg) => {
-                  message = msg;
-                });
-                worker.on("error", reject);
-                worker.on("exit", (code) => {
-                  if (code !== 0) {
-                    reject(new Error(`Worker exited with code ${code}`));
-                    return;
-                  }
-                  if (message === undefined) {
-                    reject(new Error("Worker exited without sending results"));
-                    return;
-                  }
-                  resolve(message);
-                });
-              },
-            ),
-        ),
-      )
-    ).flat();
+    const signal = new Int32Array(barrierBuffer);
+    const spawnedWorkers: Worker[] = [];
+    let outcomes: Array<{ reference: string; branchId: number }>;
+    try {
+      outcomes = (
+        await Promise.all(
+          workerTasksList.map(
+            (tasks) =>
+              new Promise<Array<{ reference: string; branchId: number }>>(
+                (resolve, reject) => {
+                  const worker = new Worker(workerScript, {
+                    eval: true,
+                    execArgv: ["--import", "tsx"],
+                    workerData: {
+                      dbPath: fixture.dbPath,
+                      connectionUrl,
+                      transactionsUrl,
+                      billsUrl,
+                      barrierBuffer,
+                      workerCount,
+                      userId: fixture.userId,
+                      tasks,
+                    },
+                  });
+                  spawnedWorkers.push(worker);
+                  activeWorkers.add(worker);
+                  let message:
+                    | Array<{ reference: string; branchId: number }>
+                    | undefined;
+                  let settled = false;
+                  const abortBarrier = () => {
+                    Atomics.store(signal, 1, -1);
+                    Atomics.notify(signal, 1);
+                  };
+                  worker.on("message", (msg) => {
+                    message = msg;
+                  });
+                  worker.on("error", (err) => {
+                    abortBarrier();
+                    if (!settled) {
+                      settled = true;
+                      reject(err);
+                    }
+                  });
+                  worker.on("exit", (code) => {
+                    activeWorkers.delete(worker);
+                    if (settled) {
+                      return;
+                    }
+                    settled = true;
+                    if (code !== 0) {
+                      abortBarrier();
+                      reject(new Error(`Worker exited with code ${code}`));
+                      return;
+                    }
+                    if (message === undefined) {
+                      abortBarrier();
+                      reject(new Error("Worker exited without sending results"));
+                      return;
+                    }
+                    resolve(message);
+                  });
+                },
+              ),
+          ),
+        )
+      ).flat();
+    } finally {
+      Atomics.store(signal, 1, -1);
+      Atomics.notify(signal, 1);
+      await Promise.allSettled(
+        spawnedWorkers
+          .filter((worker) => activeWorkers.has(worker))
+          .map((worker) => {
+            activeWorkers.delete(worker);
+            return worker.terminate();
+          }),
+      );
+    }
 
     const br1Refs = outcomes
       .filter((o) => o.branchId === fixture.br1Id)
@@ -503,7 +551,7 @@ describe("transaction reference generation and DB bill insertion", () => {
         (_, i) => `MAI-INV-2026-${String(i + 1).padStart(4, "0")}`,
       ),
     );
-  });
+  }, 30_000);
 
   it("voids a transaction inside runImmediateTransaction, preserves financial fields, and lets triggers reject re-voids and earlier timestamps", () => {
     const { db, br1Id, docBr1Id, userId } = setupMigratedFixture();

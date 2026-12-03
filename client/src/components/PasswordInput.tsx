@@ -1,4 +1,4 @@
-import { useEffect, useState, type RefObject } from "react";
+import { useState, type RefObject } from "react";
 import { messages } from "../i18n/messages";
 
 export interface PasswordInputProps {
@@ -28,17 +28,12 @@ export function PasswordInput({
   inputRef,
   describedBy,
 }: PasswordInputProps) {
-  const [isVisible, setIsVisible] = useState(false);
-
-  useEffect(() => {
-    setIsVisible(false);
-  }, [resetVisibilityKey]);
-
-  useEffect(() => {
-    return () => {
-      setIsVisible(false);
-    };
-  }, []);
+  const [visibilityState, setVisibilityState] = useState({
+    key: resetVisibilityKey,
+    visible: false,
+  });
+  const isVisible =
+    visibilityState.key === resetVisibilityKey && visibilityState.visible;
 
   const errorId = `${id}-error`;
   const describedByIds = [describedBy, error ? errorId : undefined]
@@ -81,7 +76,12 @@ export function PasswordInput({
               ? messages.passwordInput.hidePassword
               : messages.passwordInput.showPassword
           }
-          onClick={() => setIsVisible((prev) => !prev)}
+          onClick={() =>
+            setVisibilityState((prev) => ({
+              key: resetVisibilityKey,
+              visible: prev.key === resetVisibilityKey ? !prev.visible : true,
+            }))
+          }
           className="absolute inset-y-1 end-1.5 inline-flex items-center rounded-md px-2.5 text-xs font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-500 disabled:cursor-not-allowed disabled:opacity-50"
         >
           {isVisible

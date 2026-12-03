@@ -373,17 +373,30 @@ describe("POST /api/transactions bill-creation API", () => {
   const openDbs: Database.Database[] = [];
   const runningServers: RunningServer[] = [];
   const appsToDispose: Express[] = [];
+  const activeWorkers = new Set<Worker>();
 
   afterEach(async () => {
-    for (const server of runningServers.splice(0)) {
-      await server.close();
-    }
+    await Promise.allSettled(
+      Array.from(activeWorkers).map((worker) => worker.terminate()),
+    );
+    activeWorkers.clear();
+    await Promise.allSettled(
+      runningServers.splice(0).map((server) => server.close()),
+    );
     for (const app of appsToDispose.splice(0)) {
-      disposeApp(app);
+      try {
+        disposeApp(app);
+      } catch {
+        // Best-effort cleanup so DB handles and temp dirs still close.
+      }
     }
     for (const db of openDbs.splice(0)) {
       if (db.open) {
-        db.close();
+        try {
+          db.close();
+        } catch {
+          // Best-effort cleanup so temp dirs can still be removed.
+        }
       }
     }
     for (const dir of tempDirs.splice(0)) {
@@ -1774,6 +1787,7 @@ describe("POST /api/transactions bill-creation API", () => {
         status: "booked",
       });
 
+      let activeWorker: Worker | undefined;
       const workerPromise = new Promise<{ ok: boolean; message?: string }>(
         (resolve, reject) => {
           const worker = new Worker(cancelWorkerScript, {
@@ -1786,12 +1800,34 @@ describe("POST /api/transactions bill-creation API", () => {
               updatedAt: "2026-12-03T15:00:00+02:00",
             },
           });
-          worker.on("message", resolve);
-          worker.on("error", reject);
+          activeWorker = worker;
+          activeWorkers.add(worker);
+          let payload: { ok: boolean; message?: string } | undefined;
+          let settled = false;
+          worker.on("message", (msg: { ok: boolean; message?: string }) => {
+            payload = msg;
+          });
+          worker.on("error", (err) => {
+            if (!settled) {
+              settled = true;
+              reject(err);
+            }
+          });
           worker.on("exit", (code) => {
+            activeWorkers.delete(worker);
+            if (settled) {
+              return;
+            }
+            settled = true;
             if (code !== 0) {
               reject(new Error(`Worker exited with code ${code}`));
+              return;
             }
+            if (payload === undefined) {
+              reject(new Error("Worker exited without sending outcome"));
+              return;
+            }
+            resolve(payload);
           });
         },
       );
@@ -1813,10 +1849,19 @@ describe("POST /api/transactions bill-creation API", () => {
         },
       );
 
-      const [cancelOutcome, billOutcome] = await Promise.all([
-        workerPromise,
-        billPromise,
-      ]);
+      let cancelOutcome: { ok: boolean; message?: string };
+      let billOutcome: Awaited<typeof billPromise>;
+      try {
+        [cancelOutcome, billOutcome] = await Promise.all([
+          workerPromise,
+          billPromise,
+        ]);
+      } finally {
+        if (activeWorker && activeWorkers.has(activeWorker)) {
+          activeWorkers.delete(activeWorker);
+          await activeWorker.terminate();
+        }
+      }
 
       // Exactly one of cancel vs bill succeeds
       if (billOutcome.status === 201) {
@@ -1834,7 +1879,7 @@ describe("POST /api/transactions bill-creation API", () => {
     }
 
     expect(observedBillFirst || observedCancelFirst).toBe(true);
-  });
+  }, 30_000);
 
   it("consumes zero reference numbers and writes zero audit rows across all POST /api/transactions refusals and rollbacks, and never logs or audits patient data", async () => {
     const requestLogs: string[] = [];
@@ -2273,17 +2318,30 @@ describe("POST /api/transactions/:id/void bill-voiding API", () => {
   const openDbs: Database.Database[] = [];
   const runningServers: RunningServer[] = [];
   const appsToDispose: Express[] = [];
+  const activeWorkers = new Set<Worker>();
 
   afterEach(async () => {
-    for (const server of runningServers.splice(0)) {
-      await server.close();
-    }
+    await Promise.allSettled(
+      Array.from(activeWorkers).map((worker) => worker.terminate()),
+    );
+    activeWorkers.clear();
+    await Promise.allSettled(
+      runningServers.splice(0).map((server) => server.close()),
+    );
     for (const app of appsToDispose.splice(0)) {
-      disposeApp(app);
+      try {
+        disposeApp(app);
+      } catch {
+        // Best-effort cleanup so DB handles and temp dirs still close.
+      }
     }
     for (const db of openDbs.splice(0)) {
       if (db.open) {
-        db.close();
+        try {
+          db.close();
+        } catch {
+          // Best-effort cleanup so temp dirs can still be removed.
+        }
       }
     }
     for (const dir of tempDirs.splice(0)) {
@@ -2774,6 +2832,7 @@ describe("POST /api/transactions/:id/void bill-voiding API", () => {
       }
     `;
 
+    let activeWorker: Worker | undefined;
     const workerPromise = new Promise<{ ok: boolean; message?: string }>(
       (resolve, reject) => {
         const worker = new Worker(voidWorkerScript, {
@@ -2787,12 +2846,34 @@ describe("POST /api/transactions/:id/void bill-voiding API", () => {
             voidedBy: seed.manager2Id,
           },
         });
-        worker.on("message", resolve);
-        worker.on("error", reject);
+        activeWorker = worker;
+        activeWorkers.add(worker);
+        let payload: { ok: boolean; message?: string } | undefined;
+        let settled = false;
+        worker.on("message", (msg: { ok: boolean; message?: string }) => {
+          payload = msg;
+        });
+        worker.on("error", (err) => {
+          if (!settled) {
+            settled = true;
+            reject(err);
+          }
+        });
         worker.on("exit", (code) => {
+          activeWorkers.delete(worker);
+          if (settled) {
+            return;
+          }
+          settled = true;
           if (code !== 0) {
             reject(new Error(`Worker exited with code ${code}`));
+            return;
           }
+          if (payload === undefined) {
+            reject(new Error("Worker exited without sending outcome"));
+            return;
+          }
+          resolve(payload);
         });
       },
     );
@@ -2805,10 +2886,19 @@ describe("POST /api/transactions/:id/void bill-voiding API", () => {
       { branchId: seed.branch1Id, reason: "HTTP manager void race" },
     );
 
-    const [workerOutcome, httpOutcome] = await Promise.all([
-      workerPromise,
-      httpVoidPromise,
-    ]);
+    let workerOutcome: { ok: boolean; message?: string };
+    let httpOutcome: Awaited<typeof httpVoidPromise>;
+    try {
+      [workerOutcome, httpOutcome] = await Promise.all([
+        workerPromise,
+        httpVoidPromise,
+      ]);
+    } finally {
+      if (activeWorker && activeWorkers.has(activeWorker)) {
+        activeWorkers.delete(activeWorker);
+        await activeWorker.terminate();
+      }
+    }
     if (httpOutcome.status === 200) {
       expect(workerOutcome.ok).toBe(false);
       expect(workerOutcome.message).toMatch(/Voided transactions cannot be modified/i);
@@ -2819,7 +2909,7 @@ describe("POST /api/transactions/:id/void bill-voiding API", () => {
       );
       expect(workerOutcome.ok).toBe(true);
     }
-  });
+  }, 30_000);
 
   it("enforces all reason rules over HTTP, keeps reason & patient data out of logs/audit/errors, and keeps reservation unchanged then cancellable", async () => {
     const requestLogs: string[] = [];

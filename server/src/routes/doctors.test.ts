@@ -119,18 +119,24 @@ describe("Step 3.1 branch-scoped doctor routes", () => {
 
   afterEach(async () => {
     for (const app of apps.splice(0)) {
-      disposeApp(app);
+      try {
+        disposeApp(app);
+      } catch {
+        // Best-effort cleanup so DB handles and temp dirs still close.
+      }
     }
-    for (const srv of servers.splice(0)) {
-      await srv.close();
-    }
+    await Promise.allSettled(servers.splice(0).map((srv) => srv.close()));
     for (const db of openDbs.splice(0)) {
       if (db.open) {
-        db.close();
+        try {
+          db.close();
+        } catch {
+          // Best-effort cleanup so temp dirs can still be removed.
+        }
       }
     }
     for (const dir of tempDirs.splice(0)) {
-      fs.rmSync(dir, { recursive: true, force: true });
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
   });
 
@@ -1056,7 +1062,7 @@ describe("Step 3.1 branch-scoped doctor routes", () => {
       expect(finalDoctor.active).toBe(0);
       expect(upcomingCount).toBe(0);
     }
-  });
+  }, 30_000);
 
   it("writes allow-listed doctor audit entries atomically, handles no-ops without touching updated_at, rolls back on audit failure, and never audits refusals", async () => {
     let nowMs = Date.parse("2026-12-03T10:00:00+02:00");

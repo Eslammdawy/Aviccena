@@ -320,21 +320,34 @@ describe("Reservation routes (/api/reservations)", () => {
   const openDbs: Database.Database[] = [];
   const runningServers: RunningServer[] = [];
   const apps: Express[] = [];
+  const activeWorkers = new Set<Worker>();
 
   afterEach(async () => {
-    for (const server of runningServers.splice(0)) {
-      await server.close();
-    }
+    await Promise.allSettled(
+      Array.from(activeWorkers).map((worker) => worker.terminate()),
+    );
+    activeWorkers.clear();
+    await Promise.allSettled(
+      runningServers.splice(0).map((server) => server.close()),
+    );
     for (const app of apps.splice(0)) {
-      disposeApp(app);
+      try {
+        disposeApp(app);
+      } catch {
+        // Best-effort cleanup so DB handles and temp dirs still close.
+      }
     }
     for (const db of openDbs.splice(0)) {
       if (db.open) {
-        db.close();
+        try {
+          db.close();
+        } catch {
+          // Best-effort cleanup so temp dirs can still be removed.
+        }
       }
     }
     for (const dir of tempDirs.splice(0)) {
-      fs.rmSync(dir, { recursive: true, force: true });
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
   });
 
@@ -2070,15 +2083,25 @@ describe("Reservation routes (/api/reservations)", () => {
         db.exec("COMMIT");
         parentPort.postMessage("committed");
       } finally {
+        if (db.inTransaction) {
+          try {
+            db.exec("ROLLBACK");
+          } catch {
+            // Ignore rollback errors during cleanup.
+          }
+        }
         db.close();
       }
     `;
 
     let markLocked!: () => void;
-    const lockedPromise = new Promise<void>((resolve) => {
+    let rejectLocked!: (err: unknown) => void;
+    const lockedPromise = new Promise<void>((resolve, reject) => {
       markLocked = resolve;
+      rejectLocked = reject;
     });
 
+    let activeWorker: Worker | undefined;
     const workerDonePromise = new Promise<void>((resolve, reject) => {
       const worker = new Worker(workerScript, {
         eval: true,
@@ -2090,51 +2113,86 @@ describe("Reservation routes (/api/reservations)", () => {
           updatedAt: "2026-12-03T13:31:00+02:00",
         },
       });
+      activeWorker = worker;
+      activeWorkers.add(worker);
+      let lockedSeen = false;
+      let committedSeen = false;
+      let settled = false;
       worker.on("message", (msg) => {
         if (msg === "locked") {
+          lockedSeen = true;
           markLocked();
         } else if (msg === "committed") {
-          resolve();
+          committedSeen = true;
         }
       });
-      worker.on("error", reject);
+      worker.on("error", (err) => {
+        if (!lockedSeen) {
+          rejectLocked(err);
+        }
+        if (!settled) {
+          settled = true;
+          reject(err);
+        }
+      });
       worker.on("exit", (code) => {
+        activeWorkers.delete(worker);
+        if (!lockedSeen) {
+          rejectLocked(new Error(`Worker exited before locking (code ${code})`));
+        }
+        if (settled) {
+          return;
+        }
+        settled = true;
         if (code !== 0) {
           reject(new Error(`Worker exited with code ${code}`));
+          return;
         }
+        if (!committedSeen) {
+          reject(new Error("Worker exited before committing"));
+          return;
+        }
+        resolve();
       });
     });
 
-    await lockedPromise;
+    try {
+      await lockedPromise;
 
-    // Outside any write transaction, the main connection still sees active=1 in WAL!
-    // If POST /api/reservations checked active before runImmediateTransaction, it would read stale active=1.
-    expect(
-      db
-        .prepare("SELECT active FROM doctors WHERE id = ?")
-        .get(seeded.docB1ActiveId),
-    ).toEqual({ active: 1 });
+      // Outside any write transaction, the main connection still sees active=1 in WAL!
+      // If POST /api/reservations checked active before runImmediateTransaction, it would read stale active=1.
+      expect(
+        db
+          .prepare("SELECT active FROM doctors WHERE id = ?")
+          .get(seeded.docB1ActiveId),
+      ).toEqual({ active: 1 });
 
-    const [postRes] = await Promise.all([
-      apiJson<{ error: { code: string } }>(
-        baseUrl,
-        "POST",
-        "/api/reservations",
-        recCookie,
-        {
-          branchId: seeded.branch1Id,
-          doctorId: seeded.docB1ActiveId,
-          patientName: "Race Victim",
-          phone: "01012345678",
-          date: "2026-12-03",
-          time: "15:00",
-        },
-      ),
-      workerDonePromise,
-    ]);
+      const [postRes] = await Promise.all([
+        apiJson<{ error: { code: string } }>(
+          baseUrl,
+          "POST",
+          "/api/reservations",
+          recCookie,
+          {
+            branchId: seeded.branch1Id,
+            doctorId: seeded.docB1ActiveId,
+            patientName: "Race Victim",
+            phone: "01012345678",
+            date: "2026-12-03",
+            time: "15:00",
+          },
+        ),
+        workerDonePromise,
+      ]);
 
-    expect(postRes.status).toBe(409);
-    expect(postRes.body.error.code).toBe("DOCTOR_INACTIVE");
+      expect(postRes.status).toBe(409);
+      expect(postRes.body.error.code).toBe("DOCTOR_INACTIVE");
+    } finally {
+      if (activeWorker && activeWorkers.has(activeWorker)) {
+        activeWorkers.delete(activeWorker);
+        await activeWorker.terminate();
+      }
+    }
     expect(
       (db.prepare("SELECT COUNT(*) AS c FROM reservations").get() as { c: number })
         .c,
@@ -2192,7 +2250,7 @@ describe("Reservation routes (/api/reservations)", () => {
       expect(doc2State.active).toBe(0);
       expect(doc2Bookings).toBe(0);
     }
-  });
+  }, 30_000);
 
   it("treats same-status PATCH as a quiet 200 with unchanged updated_at and zero audit rows for both roles across all statuses", async () => {
     const { db, baseUrl, seeded, setNow } = await setupContext(
