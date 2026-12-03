@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   parseAllowedOrigins,
+  parseReservationPastGraceMinutes,
   parseServerEnv,
   parseTrustProxy,
 } from "./env.js";
@@ -97,5 +98,32 @@ describe("server env parsing and Origin/TrustProxy validation", () => {
     expect(prodEnv.AUTH_RATE_LIMIT_IP_USER_MAX).toBe(4);
     expect(prodEnv.AUTH_RATE_LIMIT_IP_MAX).toBe(15);
     expect(prodEnv.AUTH_RATE_LIMIT_USER_MAX).toBe(25);
+    expect(prodEnv.RESERVATION_PAST_GRACE_MINUTES).toBe(30);
+  });
+
+  it("parses RESERVATION_PAST_GRACE_MINUTES as integer 0..240 and rejects invalid values", () => {
+    expect(parseReservationPastGraceMinutes(undefined)).toBe(30);
+    expect(parseReservationPastGraceMinutes("0")).toBe(0);
+    expect(parseReservationPastGraceMinutes(" 45 ")).toBe(45);
+    expect(parseReservationPastGraceMinutes("240")).toBe(240);
+
+    for (const invalid of ["", "   ", "-1", "241", "30.5", "abc", "1e2"]) {
+      expect(
+        () => parseReservationPastGraceMinutes(invalid),
+        `invalid=${JSON.stringify(invalid)}`,
+      ).toThrow(/RESERVATION_PAST_GRACE_MINUTES/i);
+      expect(() =>
+        parseServerEnv({
+          NODE_ENV: "development",
+          RESERVATION_PAST_GRACE_MINUTES: invalid,
+        }),
+      ).toThrow(/RESERVATION_PAST_GRACE_MINUTES/i);
+    }
+
+    const custom = parseServerEnv({
+      NODE_ENV: "development",
+      RESERVATION_PAST_GRACE_MINUTES: "0",
+    });
+    expect(custom.RESERVATION_PAST_GRACE_MINUTES).toBe(0);
   });
 });

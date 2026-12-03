@@ -154,3 +154,73 @@ export function compareIsoTimestampsByInstant(a: string, b: string): number {
   }
   return 0;
 }
+
+/**
+ * Computes the maximum allowed reservation date (one calendar year ahead of `todayCairoDate`),
+ * clamping the day to the last day of the target month (e.g. `2028-02-29` -> `2029-02-28`).
+ */
+export function computeMaxReservationDate(todayCairoDate: string): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(todayCairoDate);
+  if (!match) {
+    throw new Error(`Invalid Cairo date: "${todayCairoDate}"`);
+  }
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const nextYear = year + 1;
+  const daysInMonthNextYear = new Date(Date.UTC(nextYear, month, 0)).getUTCDate();
+  const clampedDay = Math.min(day, daysInMonthNextYear);
+  return `${String(nextYear).padStart(4, "0")}-${String(month).padStart(2, "0")}-${String(clampedDay).padStart(2, "0")}`;
+}
+
+export type ReservationDateTimeLimitResult = "ok" | "past" | "too_far_ahead";
+
+/**
+ * Validates reservation `bookingDate` (`YYYY-MM-DD`) and `bookingTime` (`HH:MM`)
+ * against `nowDate` in `Africa/Cairo` wall-clock time using `pastGraceMinutes` (0..240)
+ * and a 1-calendar-year forward limit.
+ */
+export function checkReservationDateTimeLimits(
+  bookingDate: string,
+  bookingTime: string,
+  nowDate: Date,
+  pastGraceMinutes: number,
+): ReservationDateTimeLimitResult {
+  if (
+    !Number.isSafeInteger(pastGraceMinutes) ||
+    pastGraceMinutes < 0 ||
+    pastGraceMinutes > 240
+  ) {
+    throw new Error("pastGraceMinutes must be an integer between 0 and 240");
+  }
+
+  const instant = getCairoInstant(nowDate);
+  const today = instant.date;
+
+  if (bookingDate < today) {
+    return "past";
+  }
+
+  if (bookingDate === today) {
+    const currentHour = Number(instant.isoTimestamp.slice(11, 13));
+    const currentMinute = Number(instant.isoTimestamp.slice(14, 16));
+    const cutoffMinutes = Math.max(
+      0,
+      currentHour * 60 + currentMinute - pastGraceMinutes,
+    );
+    const bookingHour = Number(bookingTime.slice(0, 2));
+    const bookingMinute = Number(bookingTime.slice(3, 5));
+    const bookingMinutes = bookingHour * 60 + bookingMinute;
+
+    if (bookingMinutes < cutoffMinutes) {
+      return "past";
+    }
+  }
+
+  const maxDate = computeMaxReservationDate(today);
+  if (bookingDate > maxDate) {
+    return "too_far_ahead";
+  }
+
+  return "ok";
+}

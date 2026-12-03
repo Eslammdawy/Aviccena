@@ -1,6 +1,6 @@
 # Database Schema & Domain Rules
 
-This document describes the core SQLite schema, protection triggers, multi-branch memberships, server-side sessions, user-management DB guards, doctor DB guards, and branch-code guards introduced in `server/src/db/migrations/001_business_tables.sql`, `server/src/db/migrations/002_prevent_reservation_delete.sql`, `server/src/db/migrations/003_user_branches.sql`, `server/src/db/migrations/004_sessions.sql`, `server/src/db/migrations/005_user_management_guards.sql`, `server/src/db/migrations/006_doctor_guards.sql`, and `server/src/db/migrations/007_branch_code_guards.sql`, along with its invariants, timestamp conventions, reservation reference generation rules, and the shared `calculateSplit` helper.
+This document describes the core SQLite schema, protection triggers, multi-branch memberships, server-side sessions, user-management DB guards, doctor DB guards, branch-code guards, and reservation DB guards introduced in `server/src/db/migrations/001_business_tables.sql`, `server/src/db/migrations/002_prevent_reservation_delete.sql`, `server/src/db/migrations/003_user_branches.sql`, `server/src/db/migrations/004_sessions.sql`, `server/src/db/migrations/005_user_management_guards.sql`, `server/src/db/migrations/006_doctor_guards.sql`, `server/src/db/migrations/007_branch_code_guards.sql`, and `server/src/db/migrations/008_reservation_guards.sql`, along with its invariants, timestamp conventions, reservation reference generation rules, and the shared `calculateSplit` helper.
 
 ## SQLite Connection Pragmas
 
@@ -54,7 +54,7 @@ All 9 tables use SQLite `STRICT` mode and `ON UPDATE RESTRICT ON DELETE RESTRICT
      - `idx_doctors_branch_name_nocase`: `UNIQUE INDEX` on `(branch_id, name COLLATE NOCASE)` enforcing unique doctor names per branch ignoring letter case (mapped to `409 DOCTOR_NAME_TAKEN` in the doctors API).
      - `doctors_before_delete`: raises `ABORT` (`'Doctors cannot be deleted; deactivate instead'`), blocking `DELETE` as well as conflict-driven `INSERT OR REPLACE` and `UPDATE OR REPLACE` removals via `PRAGMA recursive_triggers = ON`.
      - `doctors_lock_identity_before_update`: makes `doctors.id` and `doctors.branch_id` immutable on `UPDATE`.
-   - **Deactivation guard & Step 3.3 TODO**: `PATCH /api/doctors/:id` checks inside a `BEGIN IMMEDIATE` transaction and rejects `active: false` with `409 DOCTOR_HAS_UPCOMING_BOOKINGS` (returning only `{ upcomingBookingsCount }` and never patient/reservation details) if the doctor has any `status = 'booked'` reservation with `date >= today` in `Africa/Cairo` (past booked reservations, `completed`/`cancelled`/`no_show` reservations, and existing transactions never block deactivation). **TODO (Step 3.3)**: Reservation creation must verify `doctors.active = 1` inside its own `BEGIN IMMEDIATE` transaction and refuse inactive doctors with a clear error so a booking cannot race with deactivation.
+   - **Deactivation guard**: `PATCH /api/doctors/:id` checks inside a `BEGIN IMMEDIATE` transaction and rejects `active: false` with `409 DOCTOR_HAS_UPCOMING_BOOKINGS` (returning only `{ upcomingBookingsCount }` and never patient/reservation details) if the doctor has any `status = 'booked'` reservation with `date >= today` in `Africa/Cairo` (past booked reservations, `completed`/`cancelled`/`no_show` reservations, and existing transactions never block deactivation). `POST /api/reservations` verifies `doctors.active = 1` inside its own `BEGIN IMMEDIATE` transaction (`409 DOCTOR_INACTIVE`) so bookings cannot race with deactivation.
 4. **`reservations`** (`id`, `reference`, `branch_id`, `doctor_id`, `patient_name`, `phone`, `date`, `time`, `room`, `status`, `created_by`, `created_at`, `updated_at`)
    - Surrogate `id` is internal; `reference` is the user-facing identifier (`COLLATE NOCASE UNIQUE`).
    - **Reference generation & DB insert helpers (`server/src/db/transactions.ts`, `server/src/db/reservations.ts`)**:
@@ -62,15 +62,33 @@ All 9 tables use SQLite `STRICT` mode and `ON UPDATE RESTRICT ON DELETE RESTRICT
      - `YYYY` is always the year of the **creation instant** in IANA `Africa/Cairo` (never `reservations.date`), derived from a single `getCairoInstant()` clock reading shared across `year`, counter key `(branch_id, 'reservation', year)`, `reference`, `created_at`, and `updated_at`.
      - Both `generateReservationReference(db, { branchId, now? })` and `insertReservation(db, generatedRef, fields)` must run synchronously inside `runImmediateTransaction(db, fn)` (`BEGIN IMMEDIATE`, non-nested, non-async). On any error or constraint violation (including double-booking), the transaction rolls back the counter so failed inserts never leave gaps.
      - `GeneratedReservationReference` is a branded, single-use, transaction- and branch-bound opaque object; `insertReservation` rejects fake, reused, cross-branch, or cross-transaction objects and rejects extra `reference`/`createdAt`/`updatedAt`/`status` fields.
-     - **Validation boundary**: `insertReservation` is a low-level DB helper that relies on SQLite constraints/triggers and does **not** validate patient names, phone numbers, or `doctors.active = 1`; Step 3.3 HTTP routes must validate those before calling it.
+     - **Validation boundary & shared schemas (`server/src/schemas/reservations.ts`)**: `insertReservation` is a low-level DB helper; HTTP routes must validate all writes with `createReservationRequestSchema` / `patientNameSchema` / `phoneSchema` / `reservationRoomSchema`:
+       - `patientName`: same hygiene as `doctorNameSchema` (2–100 code points, Arabic/Latin letters with combining marks and non-repeated internal tatweel, `. ' ’ -`, no digits/controls/bidi/zero-width/surrogates).
+       - `phone` (`normalizePhone`): rejects raw length > 40, strips phone-only bidi/zero-width marks, converts Arabic-Indic (`\u0660-\u0669`) and Extended Arabic-Indic (`\u06F0-\u06F9`) digits to ASCII `0-9`, strips spaces/hyphens/dots/parentheses, converts leading `00` to `+`, enforces Egyptian mobile (`01[0125]XXXXXXXX`) and landline (`0[2-9]XXXXXXX[X]`, including `+20`/`+200` normalization to local `0...`) or international E.164 (`+[1-9][0-9]{7,14}`), and rejects single-digit repetitions.
+       - `room`: optional/nullable, 1–50 code points, Arabic/Latin letters, Arabic-Indic digits normalized to ASCII `0-9`, spaces, and `- / . # ( )`.
+   - **Cairo date/time limits (`POST /api/reservations`)**:
+     - Evaluated against a single per-request `Africa/Cairo` clock reading shared with reference generation and `created_at`.
+     - Dates before today in Cairo, or today's times earlier than `currentCairoTime - RESERVATION_PAST_GRACE_MINUTES` (default `30`, integer `0..240`; exact cutoff allowed), return `400 RESERVATION_IN_PAST`.
+     - Dates more than one calendar year after today in Cairo (clamping Feb 29 -> Feb 28 in non-leap next year; exact boundary allowed) return `400 RESERVATION_TOO_FAR_AHEAD`.
    - `room` is nullable (`NULL` or non-blank text).
    - `status IN ('booked', 'completed', 'cancelled', 'no_show')`.
+   - **Status transitions (`PATCH /api/reservations/:id`)**:
+     - Same status is a quiet `200` no-op (`updated_at` unchanged, no audit row).
+     - `booked -> completed | cancelled | no_show` allowed for receptionists and managers.
+     - Manager-only corrections: `completed <-> no_show` and `completed | no_show -> booked` (re-reads actor role from SQLite inside `BEGIN IMMEDIATE`; receptionists receive `403 FORBIDDEN`).
+     - `cancelled` is final for everyone, and any other disallowed transition returns `409 INVALID_STATUS_TRANSITION` (for both receptionists and managers).
+     - Cancelling while any non-voided transaction references the reservation returns `409 RESERVATION_HAS_PAYMENT`.
+   - **Error codes (`server/src/routes/reservations.ts`)**: `RESERVATION_IN_PAST` (`400`), `RESERVATION_TOO_FAR_AHEAD` (`400`), `DOCTOR_NOT_FOUND` (`404`, identical for nonexistent vs cross-branch doctor), `DOCTOR_INACTIVE` (`409`), `SLOT_TAKEN` (`409`), `INVALID_STATUS_TRANSITION` (`409`), `RESERVATION_HAS_PAYMENT` (`409`), and `RESERVATION_CANCELLED` (`409`, mapped from DB trigger for billing). Never expose raw SQLite messages or patient data.
    - Composite FK `(doctor_id, branch_id) REFERENCES doctors(id, branch_id)` enforces doctor/reservation branch alignment.
    - `UNIQUE (id, branch_id, doctor_id)` supports downstream transaction alignment.
    - Partial unique index `idx_reservations_unique_active_slot` on `(doctor_id, date, time) WHERE status != 'cancelled'` prevents double booking.
    - `002_prevent_reservation_delete.sql` adds:
      - `reservations_before_delete`: raises `ABORT` (`'Reservations cannot be deleted; cancel instead'`), blocking `DELETE` as well as conflict-driven `INSERT OR REPLACE` and `UPDATE OR REPLACE` removals via `PRAGMA recursive_triggers = ON`.
      - `reservations_lock_identity_before_update`: makes `reservations.id` and `reservations.reference` immutable on `UPDATE` (comparing `reference` with `COLLATE BINARY` to reject case-only edits).
+   - `008_reservation_guards.sql` adds:
+     - `reservations_lock_immutable_fields_before_update`: makes `reservations.branch_id`, `reservations.doctor_id`, and `reservations.created_by` immutable on `UPDATE` (`doctor_id` changes are intentionally impossible — cancel and rebook instead; `patient_name`, `phone`, `date`, `time`, and `room` remain editable for future steps).
+     - `reservations_cancelled_final_before_update`: blocks any status change out of `'cancelled'` (`'Cancelled reservations are final'`), including via `UPDATE OR REPLACE`.
+     - `reservations_prevent_cancel_with_payment_before_update`: blocks setting `status = 'cancelled'` while any transaction for that reservation has `voided_at IS NULL` (`'Cannot cancel a reservation with an active payment'`).
 5. **`transactions`** (`id`, `reference`, `idempotency_key`, `branch_id`, `reservation_id`, `doctor_id`, `business_date`, `amount`, `patient_source`, `clinic_rate_bp`, `platform_rate_bp`, `doctor_rate_bp`, `clinic_amount`, `platform_amount`, `doctor_amount`, `payment_method`, `created_by`, `created_at`, `voided_at`, `voided_by`, `void_reason`)
    - Multiple transactions per reservation are allowed (`reservation_id` is nullable and non-uniquely indexed).
    - `idempotency_key` (`TEXT NOT NULL UNIQUE`) prevents accidental duplicate submission retries on the same billing form.
@@ -82,6 +100,7 @@ All 9 tables use SQLite `STRICT` mode and `ON UPDATE RESTRICT ON DELETE RESTRICT
    - **Immutability & one-time voiding**:
      - New rows must be inserted unvoided (`voided_at`, `voided_by`, `void_reason` all `NULL`).
      - `DELETE`, `INSERT OR REPLACE`, and `UPDATE OR REPLACE` are blocked by triggers.
+     - `008_reservation_guards.sql` adds `transactions_prevent_cancelled_reservation_before_insert` (`BEFORE INSERT`), rejecting any transaction whose `reservation_id` refers to a `'cancelled'` reservation (`'Cannot create a transaction for a cancelled reservation'`, mapped to `409 RESERVATION_CANCELLED`).
      - `UPDATE` is allowed **once** only to transition from unvoided to voided with all three void fields set, non-blank `void_reason`, valid `voided_by` user, and `unixepoch(voided_at) >= unixepoch(created_at)`, leaving every other column untouched.
      - Voided transactions remain in history for auditability; financial reports exclude rows where `voided_at IS NOT NULL`.
      - **Permission note**: Who is permitted to void a transaction (e.g. manager-only authorization) will be enforced in the API/auth layer in a later phase.
@@ -110,6 +129,8 @@ All 9 tables use SQLite `STRICT` mode and `ON UPDATE RESTRICT ON DELETE RESTRICT
      - `"doctor.updated"` (`entity: "doctor"`, `entity_id`: doctor ID, `user_id`: actor): `{ branchId, changedFields: ("name" | "specialty")[] }` (canonical field order `["name", "specialty"]`).
      - `"doctor.deactivated"` (`entity: "doctor"`, `entity_id`: doctor ID, `user_id`: actor): `{ branchId }`.
      - `"doctor.reactivated"` (`entity: "doctor"`, `entity_id`: doctor ID, `user_id`: actor): `{ branchId }`.
+     - `"reservation.created"` (`entity: "reservation"`, `entity_id`: reservation ID, `user_id`: actor): `{ branchId }`.
+     - `"reservation.status_changed"` (`entity: "reservation"`, `entity_id`: reservation ID, `user_id`: actor): `{ branchId, from, to }`.
 7. **`counters`** (`branch_id`, `entity`, `year`, `last_number`)
    - Composite `PRIMARY KEY (branch_id, entity, year)`, `entity IN ('reservation', 'transaction')`, `year` in `2000..9999`, `last_number >= 0`.
    - Triggers block deleting counters, modifying the composite primary key, or decreasing `last_number` (so references are never reused). Standard `INSERT ... ON CONFLICT DO UPDATE SET last_number = counters.last_number + 1` upserts work cleanly.

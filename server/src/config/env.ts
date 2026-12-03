@@ -20,6 +20,8 @@ export const DEFAULT_AUTH_RATE_LIMIT_IP_USER_MAX = 5;
 export const DEFAULT_AUTH_RATE_LIMIT_IP_MAX = 20;
 export const DEFAULT_AUTH_RATE_LIMIT_USER_MAX = 30;
 export const MAX_TRUST_PROXY_HOPS = 10;
+export const DEFAULT_RESERVATION_PAST_GRACE_MINUTES = 30;
+export const MAX_RESERVATION_PAST_GRACE_MINUTES = 240;
 
 export function parseAllowedOrigins(
   raw: string | undefined,
@@ -118,6 +120,32 @@ export function parseTrustProxy(raw: string | undefined): number {
   return hops;
 }
 
+export function parseReservationPastGraceMinutes(raw: string | undefined): number {
+  if (raw === undefined) {
+    return DEFAULT_RESERVATION_PAST_GRACE_MINUTES;
+  }
+
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    throw new Error(
+      `RESERVATION_PAST_GRACE_MINUTES must be an integer between 0 and ${MAX_RESERVATION_PAST_GRACE_MINUTES}`,
+    );
+  }
+
+  const minutes = Number(trimmed);
+  if (
+    !Number.isSafeInteger(minutes) ||
+    minutes < 0 ||
+    minutes > MAX_RESERVATION_PAST_GRACE_MINUTES
+  ) {
+    throw new Error(
+      `RESERVATION_PAST_GRACE_MINUTES must be an integer between 0 and ${MAX_RESERVATION_PAST_GRACE_MINUTES}`,
+    );
+  }
+
+  return minutes;
+}
+
 const baseEnvSchema = z.object({
   NODE_ENV: z
     .enum(["development", "test", "production"])
@@ -163,6 +191,7 @@ const baseEnvSchema = z.object({
     .positive()
     .max(5000)
     .default(DEFAULT_AUTH_RATE_LIMIT_USER_MAX),
+  RESERVATION_PAST_GRACE_MINUTES: z.string().optional(),
 });
 
 export interface ServerEnv {
@@ -179,6 +208,7 @@ export interface ServerEnv {
   AUTH_RATE_LIMIT_IP_USER_MAX: number;
   AUTH_RATE_LIMIT_IP_MAX: number;
   AUTH_RATE_LIMIT_USER_MAX: number;
+  RESERVATION_PAST_GRACE_MINUTES: number;
 }
 
 export function parseServerEnv(
@@ -197,6 +227,9 @@ export function parseServerEnv(
     isProduction,
   });
   const trustProxy = parseTrustProxy(parsed.data.TRUST_PROXY);
+  const reservationPastGraceMinutes = parseReservationPastGraceMinutes(
+    parsed.data.RESERVATION_PAST_GRACE_MINUTES,
+  );
 
   if (
     parsed.data.SESSION_IDLE_TIMEOUT_MINUTES >
@@ -225,6 +258,7 @@ export function parseServerEnv(
     AUTH_RATE_LIMIT_IP_USER_MAX: parsed.data.AUTH_RATE_LIMIT_IP_USER_MAX,
     AUTH_RATE_LIMIT_IP_MAX: parsed.data.AUTH_RATE_LIMIT_IP_MAX,
     AUTH_RATE_LIMIT_USER_MAX: parsed.data.AUTH_RATE_LIMIT_USER_MAX,
+    RESERVATION_PAST_GRACE_MINUTES: reservationPastGraceMinutes,
   };
 }
 

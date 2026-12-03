@@ -1,6 +1,6 @@
 import type Database from "better-sqlite3";
 import { z } from "zod";
-import { branchIdNumberSchema } from "../schemas/domain.js";
+import { branchIdNumberSchema, reservationStatusSchema } from "../schemas/domain.js";
 import { formatCairoIsoTimestamp } from "../utils/time.js";
 
 const userCreatedDetailsSchema = z
@@ -147,6 +147,24 @@ const doctorReactivatedDetailsSchema = z
   })
   .strict();
 
+const reservationCreatedDetailsSchema = z
+  .object({
+    branchId: branchIdNumberSchema,
+  })
+  .strict();
+
+const reservationStatusChangedDetailsSchema = z
+  .object({
+    branchId: branchIdNumberSchema,
+    from: reservationStatusSchema,
+    to: reservationStatusSchema,
+  })
+  .strict()
+  .refine(
+    (value) => value.from !== value.to,
+    "Status transition audit requires distinct from and to values",
+  );
+
 const AUDIT_ACTION_SPECS = {
   "user.created": {
     entity: "user",
@@ -219,6 +237,14 @@ const AUDIT_ACTION_SPECS = {
   "doctor.reactivated": {
     entity: "doctor",
     detailsSchema: doctorReactivatedDetailsSchema,
+  },
+  "reservation.created": {
+    entity: "reservation",
+    detailsSchema: reservationCreatedDetailsSchema,
+  },
+  "reservation.status_changed": {
+    entity: "reservation",
+    detailsSchema: reservationStatusChangedDetailsSchema,
   },
 } as const;
 

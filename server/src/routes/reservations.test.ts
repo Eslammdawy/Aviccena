@@ -1,0 +1,1724 @@
+import fs from "node:fs";
+import type { AddressInfo } from "node:net";
+import os from "node:os";
+import path from "node:path";
+import type Database from "better-sqlite3";
+import type { Express } from "express";
+import { afterEach, describe, expect, it } from "vitest";
+import { createApp, disposeApp, type CreateAppOptions } from "../app.js";
+import type { PasswordService } from "../auth/password.js";
+import { openDatabase } from "../db/connection.js";
+import { resolveDefaultMigrationsDir, runMigrations } from "../db/migrator.js";
+import { calculateSplit } from "../domain/split.js";
+import { findUnprotectedBranchRoutes } from "../middleware/routeAudit.js";
+import { formatCairoIsoTimestamp } from "../utils/time.js";
+import { mapReservationDbError, type ReservationDto } from "./reservations.js";
+
+const ALLOWED_ORIGIN = "http://localhost:5173";
+
+interface RunningServer {
+  baseUrl: string;
+  close: () => Promise<void>;
+}
+
+interface SeededReservationTestData {
+  branch1Id: number;
+  branch2Id: number;
+  branch3Id: number;
+  managerId: number;
+  recB1Id: number;
+  recMultiId: number;
+  mustChangeRecId: number;
+  docB1ActiveId: number;
+  docB1Active2Id: number;
+  docB1InactiveId: number;
+  docB2ActiveId: number;
+}
+
+interface AuditRow {
+  id: number;
+  user_id: number | null;
+  action: string;
+  entity: string;
+  entity_id: string | null;
+  details: string | null;
+  created_at: string;
+}
+
+function createFastPasswordService(): PasswordService {
+  return {
+    hashPassword: async (password: string) => `fast:${password}`,
+    verifyPassword: async (password: string, storedHash: string) =>
+      storedHash === `fast:${password}`,
+    needsRehash: () => false,
+  };
+}
+
+async function startTestServer(app: Express): Promise<RunningServer> {
+  return await new Promise((resolve, reject) => {
+    const server = app.listen(0, "127.0.0.1", () => {
+      const address = server.address() as AddressInfo | null;
+      if (!address) {
+        reject(new Error("Failed to resolve test server address"));
+        return;
+      }
+
+      resolve({
+        baseUrl: `http://127.0.0.1:${address.port}`,
+        close: async () =>
+          await new Promise<void>((closeResolve, closeReject) => {
+            server.close((err) => {
+              if (err) {
+                closeReject(err);
+                return;
+              }
+              closeResolve();
+            });
+          }),
+      });
+    });
+
+    server.on("error", reject);
+  });
+}
+
+function extractCookiePair(setCookieHeaders: string[]): string {
+  const first = setCookieHeaders[0];
+  if (!first) {
+    throw new Error("Expected Set-Cookie header");
+  }
+  return first.split(";")[0] ?? "";
+}
+
+async function loginAs(
+  baseUrl: string,
+  username: string,
+  password: string,
+): Promise<string> {
+  const res = await fetch(`${baseUrl}/api/auth/login`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Origin: ALLOWED_ORIGIN,
+    },
+    body: JSON.stringify({ username, password }),
+  });
+
+  expect(res.status).toBe(200);
+  return extractCookiePair(res.headers.getSetCookie());
+}
+
+async function apiJson<T>(
+  baseUrl: string,
+  method: "GET" | "POST" | "PATCH" | "DELETE",
+  urlPath: string,
+  cookie: string | null,
+  body?: unknown,
+): Promise<{ status: number; body: T; headers: Headers }> {
+  const headers: Record<string, string> = {};
+  if (cookie) {
+    headers.Cookie = cookie;
+  }
+  if (method !== "GET") {
+    headers.Origin = ALLOWED_ORIGIN;
+  }
+  if (body !== undefined) {
+    headers["Content-Type"] = "application/json";
+  }
+
+  const res = await fetch(`${baseUrl}${urlPath}`, {
+    method,
+    headers,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+
+  const parsed = (await res.json()) as T;
+  return { status: res.status, body: parsed, headers: res.headers };
+}
+
+function seedTestData(
+  db: Database.Database,
+  nowDate: Date,
+): SeededReservationTestData {
+  const ts = formatCairoIsoTimestamp(nowDate);
+
+  const branch1Id = Number(
+    db
+      .prepare(
+        "INSERT INTO branches (code, name, created_at, updated_at) VALUES (?, ?, ?, ?)",
+      )
+      .run("BR1", "Downtown", ts, ts).lastInsertRowid,
+  );
+  const branch2Id = Number(
+    db
+      .prepare(
+        "INSERT INTO branches (code, name, created_at, updated_at) VALUES (?, ?, ?, ?)",
+      )
+      .run("BR2", "Maadi", ts, ts).lastInsertRowid,
+  );
+  const branch3Id = Number(
+    db
+      .prepare(
+        "INSERT INTO branches (code, name, created_at, updated_at) VALUES (?, ?, ?, ?)",
+      )
+      .run("BR3", "Heliopolis", ts, ts).lastInsertRowid,
+  );
+
+  const insertUser = db.prepare(`
+    INSERT INTO users (
+      username, full_name, password_hash, role, branch_id, active, must_change_password, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?)
+  `);
+
+  const managerId = Number(
+    insertUser.run(
+      "mgr_main",
+      "Main Manager",
+      "fast:ManagerPass123!",
+      "manager",
+      null,
+      0,
+      ts,
+      ts,
+    ).lastInsertRowid,
+  );
+  const recB1Id = Number(
+    insertUser.run(
+      "rec_b1",
+      "Branch One Rec",
+      "fast:RecPass12345!",
+      "receptionist",
+      branch1Id,
+      0,
+      ts,
+      ts,
+    ).lastInsertRowid,
+  );
+  const recMultiId = Number(
+    insertUser.run(
+      "rec_multi",
+      "Multi Branch Rec",
+      "fast:RecPass12345!",
+      "receptionist",
+      branch1Id,
+      0,
+      ts,
+      ts,
+    ).lastInsertRowid,
+  );
+  const mustChangeRecId = Number(
+    insertUser.run(
+      "rec_must_change",
+      "Must Change Rec",
+      "fast:TempPass12345!",
+      "receptionist",
+      branch1Id,
+      1,
+      ts,
+      ts,
+    ).lastInsertRowid,
+  );
+
+  db.prepare(
+    "INSERT INTO user_branches (user_id, branch_id, created_at) VALUES (?, ?, ?)",
+  ).run(recMultiId, branch2Id, ts);
+
+  const insertDoctor = db.prepare(`
+    INSERT INTO doctors (branch_id, name, specialty, active, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?)
+  `);
+
+  const docB1ActiveId = Number(
+    insertDoctor.run(branch1Id, "Dr. Ahmed Hassan", "Cardiology", 1, ts, ts)
+      .lastInsertRowid,
+  );
+  const docB1Active2Id = Number(
+    insertDoctor.run(branch1Id, "Dr. Mona Ali", "Dermatology", 1, ts, ts)
+      .lastInsertRowid,
+  );
+  const docB1InactiveId = Number(
+    insertDoctor.run(branch1Id, "Dr. Retired", "ENT", 0, ts, ts)
+      .lastInsertRowid,
+  );
+  const docB2ActiveId = Number(
+    insertDoctor.run(branch2Id, "Dr. Karim Adel", "Pediatrics", 1, ts, ts)
+      .lastInsertRowid,
+  );
+
+  return {
+    branch1Id,
+    branch2Id,
+    branch3Id,
+    managerId,
+    recB1Id,
+    recMultiId,
+    mustChangeRecId,
+    docB1ActiveId,
+    docB1Active2Id,
+    docB1InactiveId,
+    docB2ActiveId,
+  };
+}
+
+function insertPaymentForReservation(
+  db: Database.Database,
+  opts: {
+    reference: string;
+    idempotencyKey: string;
+    branchId: number;
+    reservationId: number;
+    doctorId: number;
+    createdBy: number;
+    createdAt: string;
+    businessDate: string;
+    voided?: { at: string; by: number; reason: string };
+  },
+): number {
+  const split = calculateSplit(50_000, "clinic", 3000, 0);
+  const id = Number(
+    db
+      .prepare(
+        `INSERT INTO transactions (
+           reference, idempotency_key, branch_id, reservation_id, doctor_id, business_date,
+           amount, patient_source, clinic_rate_bp, platform_rate_bp, doctor_rate_bp,
+           clinic_amount, platform_amount, doctor_amount, payment_method, created_by, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, 'clinic', ?, ?, ?, ?, ?, ?, 'cash', ?, ?)`,
+      )
+      .run(
+        opts.reference,
+        opts.idempotencyKey,
+        opts.branchId,
+        opts.reservationId,
+        opts.doctorId,
+        opts.businessDate,
+        50_000,
+        split.clinicRateBp,
+        split.platformRateBp,
+        split.doctorRateBp,
+        split.clinicAmount,
+        split.platformAmount,
+        split.doctorAmount,
+        opts.createdBy,
+        opts.createdAt,
+      ).lastInsertRowid,
+  );
+
+  if (opts.voided) {
+    db.prepare(
+      "UPDATE transactions SET voided_at = ?, voided_by = ?, void_reason = ? WHERE id = ?",
+    ).run(opts.voided.at, opts.voided.by, opts.voided.reason, id);
+  }
+
+  return id;
+}
+
+describe("Reservation routes (/api/reservations)", () => {
+  const tempDirs: string[] = [];
+  const openDbs: Database.Database[] = [];
+  const runningServers: RunningServer[] = [];
+  const apps: Express[] = [];
+
+  afterEach(async () => {
+    for (const server of runningServers.splice(0)) {
+      await server.close();
+    }
+    for (const app of apps.splice(0)) {
+      disposeApp(app);
+    }
+    for (const db of openDbs.splice(0)) {
+      if (db.open) {
+        db.close();
+      }
+    }
+    for (const dir of tempDirs.splice(0)) {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  async function setupContext(
+    initialNow: Date = new Date("2026-12-03T11:30:00Z"), // 13:30+02:00 Cairo
+    appOptions: Partial<CreateAppOptions> = {},
+  ) {
+    let currentNow = initialNow;
+    const logs: string[] = [];
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "avicenna-res-routes-"));
+    tempDirs.push(dir);
+    const db = openDatabase(path.join(dir, "test.sqlite"));
+    openDbs.push(db);
+    runMigrations(db, resolveDefaultMigrationsDir());
+
+    const seeded = seedTestData(db, initialNow);
+
+    const app = createApp(db, {
+      nodeEnv: "test",
+      allowedOrigins: [ALLOWED_ORIGIN],
+      passwordService: createFastPasswordService(),
+      now: () => currentNow,
+      sessionPruneIntervalMs: 0,
+      enableRequestLogging: true,
+      logRequest: (line) => logs.push(line),
+      ...appOptions,
+    });
+    apps.push(app);
+
+    const server = await startTestServer(app);
+    runningServers.push(server);
+
+    return {
+      db,
+      app,
+      baseUrl: server.baseUrl,
+      seeded,
+      logs,
+      setNow: (next: Date) => {
+        currentNow = next;
+      },
+    };
+  }
+
+  it("passes route audit with zero unprotected branch routes and rejects GET/DELETE :id", async () => {
+    const { app, baseUrl, seeded } = await setupContext();
+    expect(findUnprotectedBranchRoutes(app)).toEqual([]);
+
+    const recCookie = await loginAs(baseUrl, "rec_b1", "RecPass12345!");
+
+    const getById = await apiJson<{ error: { code: string } }>(
+      baseUrl,
+      "GET",
+      `/api/reservations/1?branchId=${seeded.branch1Id}`,
+      recCookie,
+    );
+    expect(getById.status).toBe(404);
+
+    const deleteById = await apiJson<{ error: { code: string } }>(
+      baseUrl,
+      "DELETE",
+      "/api/reservations/1",
+      recCookie,
+      { branchId: seeded.branch1Id },
+    );
+    expect(deleteById.status).toBe(404);
+  });
+
+  it("enforces authentication, password-change gate, and branch scoping on GET /api/reservations", async () => {
+    const { baseUrl, seeded } = await setupContext();
+
+    const unauth = await apiJson<{ error: { code: string } }>(
+      baseUrl,
+      "GET",
+      `/api/reservations?branchId=${seeded.branch1Id}`,
+      null,
+    );
+    expect(unauth.status).toBe(401);
+    expect(unauth.body.error.code).toBe("UNAUTHENTICATED");
+
+    const mustChangeCookie = await loginAs(
+      baseUrl,
+      "rec_must_change",
+      "TempPass12345!",
+    );
+    const mustChangeRes = await apiJson<{ error: { code: string } }>(
+      baseUrl,
+      "GET",
+      `/api/reservations?branchId=${seeded.branch1Id}`,
+      mustChangeCookie,
+    );
+    expect(mustChangeRes.status).toBe(403);
+    expect(mustChangeRes.body.error.code).toBe("PASSWORD_CHANGE_REQUIRED");
+
+    const recCookie = await loginAs(baseUrl, "rec_b1", "RecPass12345!");
+    const mgrCookie = await loginAs(baseUrl, "mgr_main", "ManagerPass123!");
+
+    // Receptionist on unauthorized branch and nonexistent branch -> 403 FORBIDDEN identically
+    const unauthBranch = await apiJson<{ error: { code: string } }>(
+      baseUrl,
+      "GET",
+      `/api/reservations?branchId=${seeded.branch2Id}`,
+      recCookie,
+    );
+    const missingBranchRec = await apiJson<{ error: { code: string } }>(
+      baseUrl,
+      "GET",
+      "/api/reservations?branchId=99999",
+      recCookie,
+    );
+    expect(unauthBranch.status).toBe(403);
+    expect(missingBranchRec.status).toBe(403);
+    expect(unauthBranch.body).toEqual(missingBranchRec.body);
+
+    // Manager on nonexistent branch -> 404 NOT_FOUND
+    const missingBranchMgr = await apiJson<{ error: { code: string } }>(
+      baseUrl,
+      "GET",
+      "/api/reservations?branchId=99999",
+      mgrCookie,
+    );
+    expect(missingBranchMgr.status).toBe(404);
+    expect(missingBranchMgr.body.error.code).toBe("NOT_FOUND");
+  });
+
+  it("lists reservations by branch, date (default Cairo today), doctorId, status, ordered by time ASC, id ASC, returning only screen fields", async () => {
+    // 2026-12-03 13:30+02:00 Cairo
+    const { db, baseUrl, seeded } = await setupContext(
+      new Date("2026-12-03T11:30:00Z"),
+    );
+    const recCookie = await loginAs(baseUrl, "rec_b1", "RecPass12345!");
+    const mgrCookie = await loginAs(baseUrl, "mgr_main", "ManagerPass123!");
+
+    // Create reservations out of time order on 2026-12-03 and 2026-12-04
+    const rLate = await apiJson<{ reservation: ReservationDto }>(
+      baseUrl,
+      "POST",
+      "/api/reservations",
+      recCookie,
+      {
+        branchId: seeded.branch1Id,
+        doctorId: seeded.docB1ActiveId,
+        patientName: "  فاطمة   السيد  ",
+        phone: "+٢٠١٠١٢٣٤٥٦٧٨",
+        date: "2026-12-03",
+        time: "16:00",
+        room: "  غرفة   ٢  ",
+      },
+    );
+    expect(rLate.status).toBe(201);
+
+    const rSameTime1 = await apiJson<{ reservation: ReservationDto }>(
+      baseUrl,
+      "POST",
+      "/api/reservations",
+      recCookie,
+      {
+        branchId: seeded.branch1Id,
+        doctorId: seeded.docB1ActiveId,
+        patientName: "Ali Hassan",
+        phone: "01112345678",
+        date: "2026-12-03",
+        time: "14:00",
+      },
+    );
+    expect(rSameTime1.status).toBe(201);
+
+    const rSameTime2 = await apiJson<{ reservation: ReservationDto }>(
+      baseUrl,
+      "POST",
+      "/api/reservations",
+      recCookie,
+      {
+        branchId: seeded.branch1Id,
+        doctorId: seeded.docB1Active2Id,
+        patientName: "Mona Adel",
+        phone: "01212345678",
+        date: "2026-12-03",
+        time: "14:00",
+        room: "Room 3",
+      },
+    );
+    expect(rSameTime2.status).toBe(201);
+
+    // Next day reservation + other branch reservation
+    await apiJson<{ reservation: ReservationDto }>(
+      baseUrl,
+      "POST",
+      "/api/reservations",
+      recCookie,
+      {
+        branchId: seeded.branch1Id,
+        doctorId: seeded.docB1ActiveId,
+        patientName: "Tomorrow Patient",
+        phone: "01512345678",
+        date: "2026-12-04",
+        time: "10:00",
+      },
+    );
+    await apiJson<{ reservation: ReservationDto }>(
+      baseUrl,
+      "POST",
+      "/api/reservations",
+      mgrCookie,
+      {
+        branchId: seeded.branch2Id,
+        doctorId: seeded.docB2ActiveId,
+        patientName: "Branch Two Patient",
+        phone: "01022334455",
+        date: "2026-12-03",
+        time: "13:30",
+      },
+    );
+
+    // Mark rSameTime2 as completed
+    await apiJson<{ reservation: ReservationDto }>(
+      baseUrl,
+      "PATCH",
+      `/api/reservations/${rSameTime2.body.reservation.id}`,
+      recCookie,
+      { branchId: seeded.branch1Id, status: "completed" },
+    );
+
+    // Seed a past-date reservation directly in DB to verify listing past days works
+    db.prepare(
+      `INSERT INTO reservations (
+         reference, branch_id, doctor_id, patient_name, phone, date, time, room, status, created_by, created_at, updated_at
+       ) VALUES ('BR1-2026-9999', ?, ?, 'Past Day Patient', '01098765432', '2026-11-15', '09:00', NULL, 'completed', ?, '2026-11-15T08:00:00+02:00', '2026-11-15T09:30:00+02:00')`,
+    ).run(seeded.branch1Id, seeded.docB1ActiveId, seeded.recB1Id);
+
+    // Default date (today in Cairo: 2026-12-03)
+    const listDefault = await apiJson<{ reservations: ReservationDto[] }>(
+      baseUrl,
+      "GET",
+      `/api/reservations?branchId=${seeded.branch1Id}`,
+      recCookie,
+    );
+    expect(listDefault.status).toBe(200);
+    expect(listDefault.headers.get("cache-control")).toBe("no-store");
+    expect(listDefault.body.reservations).toHaveLength(3);
+    expect(listDefault.body.reservations.map((r) => r.id)).toEqual([
+      rSameTime1.body.reservation.id,
+      rSameTime2.body.reservation.id,
+      rLate.body.reservation.id,
+    ]);
+    expect(listDefault.body.reservations[2]).toEqual({
+      id: rLate.body.reservation.id,
+      reference: "BR1-2026-0001",
+      doctorId: seeded.docB1ActiveId,
+      patientName: "فاطمة السيد",
+      phone: "01012345678",
+      date: "2026-12-03",
+      time: "16:00",
+      room: "غرفة 2",
+      status: "booked",
+    });
+    expect(Object.keys(listDefault.body.reservations[2]!).sort()).toEqual([
+      "date",
+      "doctorId",
+      "id",
+      "patientName",
+      "phone",
+      "reference",
+      "room",
+      "status",
+      "time",
+    ]);
+
+    // Filter by doctorId
+    const byDoctor = await apiJson<{ reservations: ReservationDto[] }>(
+      baseUrl,
+      "GET",
+      `/api/reservations?branchId=${seeded.branch1Id}&doctorId=${seeded.docB1ActiveId}`,
+      recCookie,
+    );
+    expect(byDoctor.status).toBe(200);
+    expect(byDoctor.body.reservations.map((r) => r.id)).toEqual([
+      rSameTime1.body.reservation.id,
+      rLate.body.reservation.id,
+    ]);
+
+    // Filter by status
+    const byStatus = await apiJson<{ reservations: ReservationDto[] }>(
+      baseUrl,
+      "GET",
+      `/api/reservations?branchId=${seeded.branch1Id}&status=completed`,
+      recCookie,
+    );
+    expect(byStatus.status).toBe(200);
+    expect(byStatus.body.reservations.map((r) => r.id)).toEqual([
+      rSameTime2.body.reservation.id,
+    ]);
+
+    // Explicit past date works
+    const pastDay = await apiJson<{ reservations: ReservationDto[] }>(
+      baseUrl,
+      "GET",
+      `/api/reservations?branchId=${seeded.branch1Id}&date=2026-11-15`,
+      recCookie,
+    );
+    expect(pastDay.status).toBe(200);
+    expect(pastDay.body.reservations).toHaveLength(1);
+    expect(pastDay.body.reservations[0]?.reference).toBe("BR1-2026-9999");
+
+    // Bad query params -> 400 VALIDATION_ERROR
+    for (const badQuery of [
+      `branchId=${seeded.branch1Id}&date=2026-12-03&date=2026-12-04`,
+      `branchId=${seeded.branch1Id}&doctorId=1&doctorId=2`,
+      `branchId=${seeded.branch1Id}&status=booked&status=cancelled`,
+      `branchId=${seeded.branch1Id}&unknown=1`,
+      `branchId=${seeded.branch1Id}&date=2026-02-30`,
+      `branchId=${seeded.branch1Id}&doctorId=0`,
+      `branchId=${seeded.branch1Id}&status=invalid`,
+    ]) {
+      const bad = await apiJson<{ error: { code: string } }>(
+        baseUrl,
+        "GET",
+        `/api/reservations?${badQuery}`,
+        recCookie,
+      );
+      expect(bad.status, `badQuery=${badQuery}`).toBe(400);
+      expect(bad.body.error.code).toBe("VALIDATION_ERROR");
+    }
+  });
+
+  it("validates phone/name/unknown fields on POST and blocks route bypass of phone schema", async () => {
+    const { db, baseUrl, seeded } = await setupContext();
+    const recCookie = await loginAs(baseUrl, "rec_b1", "RecPass12345!");
+
+    // Unknown field rejected
+    const unknownField = await apiJson<{ error: { code: string } }>(
+      baseUrl,
+      "POST",
+      "/api/reservations",
+      recCookie,
+      {
+        branchId: seeded.branch1Id,
+        doctorId: seeded.docB1ActiveId,
+        patientName: "Sara Ali",
+        phone: "01012345678",
+        date: "2026-12-03",
+        time: "15:00",
+        status: "completed",
+      },
+    );
+    expect(unknownField.status).toBe(400);
+    expect(unknownField.body.error.code).toBe("VALIDATION_ERROR");
+
+    // Malformed phone that SQLite CHECK (length(trim(phone)) > 0) would allow is blocked by route schema
+    const badPhone = await apiJson<{ error: { code: string; details?: unknown } }>(
+      baseUrl,
+      "POST",
+      "/api/reservations",
+      recCookie,
+      {
+        branchId: seeded.branch1Id,
+        doctorId: seeded.docB1ActiveId,
+        patientName: "Sara Ali",
+        phone: "abc-not-a-phone",
+        date: "2026-12-03",
+        time: "15:00",
+      },
+    );
+    expect(badPhone.status).toBe(400);
+    expect(badPhone.body.error.code).toBe("VALIDATION_ERROR");
+    expect(JSON.stringify(badPhone.body)).not.toContain("abc-not-a-phone");
+
+    // Verify nothing was inserted and no counter was consumed
+    expect(
+      (db.prepare("SELECT COUNT(*) AS c FROM reservations").get() as { c: number })
+        .c,
+    ).toBe(0);
+    expect(
+      (db.prepare("SELECT COUNT(*) AS c FROM counters").get() as { c: number }).c,
+    ).toBe(0);
+    expect(
+      (
+        db
+          .prepare(
+            "SELECT COUNT(*) AS c FROM audit_log WHERE entity = 'reservation'",
+          )
+          .get() as { c: number }
+      ).c,
+    ).toBe(0);
+  });
+
+  it("enforces Cairo date/time limits, grace boundaries, leap years, DST, and midnight rollover on POST", async () => {
+    // 2026-12-03T11:30:00Z -> 2026-12-03 13:30+02:00 Cairo (default grace = 30 -> cutoff 13:00)
+    const { db, baseUrl, seeded, setNow } = await setupContext(
+      new Date("2026-12-03T11:30:00Z"),
+    );
+    const recCookie = await loginAs(baseUrl, "rec_b1", "RecPass12345!");
+    const mgrCookie = await loginAs(baseUrl, "mgr_main", "ManagerPass123!");
+
+    // Yesterday -> 400 RESERVATION_IN_PAST (even for manager)
+    for (const cookie of [recCookie, mgrCookie]) {
+      const yesterday = await apiJson<{ error: { code: string } }>(
+        baseUrl,
+        "POST",
+        "/api/reservations",
+        cookie,
+        {
+          branchId: seeded.branch1Id,
+          doctorId: seeded.docB1ActiveId,
+          patientName: "Past Patient",
+          phone: "01012345678",
+          date: "2026-12-02",
+          time: "23:59",
+        },
+      );
+      expect(yesterday.status).toBe(400);
+      expect(yesterday.body.error.code).toBe("RESERVATION_IN_PAST");
+    }
+
+    // Just outside grace boundary (12:59 < 13:00) -> 400 RESERVATION_IN_PAST
+    const outsideGrace = await apiJson<{ error: { code: string } }>(
+      baseUrl,
+      "POST",
+      "/api/reservations",
+      recCookie,
+      {
+        branchId: seeded.branch1Id,
+        doctorId: seeded.docB1ActiveId,
+        patientName: "Grace Outside",
+        phone: "01012345678",
+        date: "2026-12-03",
+        time: "12:59",
+      },
+    );
+    expect(outsideGrace.status).toBe(400);
+    expect(outsideGrace.body.error.code).toBe("RESERVATION_IN_PAST");
+
+    // Exactly at grace boundary (13:00) -> 201
+    const atGrace = await apiJson<{ reservation: ReservationDto }>(
+      baseUrl,
+      "POST",
+      "/api/reservations",
+      recCookie,
+      {
+        branchId: seeded.branch1Id,
+        doctorId: seeded.docB1ActiveId,
+        patientName: "Grace Exact",
+        phone: "01012345678",
+        date: "2026-12-03",
+        time: "13:00",
+      },
+    );
+    expect(atGrace.status).toBe(201);
+
+    // Just inside grace boundary (13:01) and later today (23:59) -> 201
+    const insideGrace = await apiJson<{ reservation: ReservationDto }>(
+      baseUrl,
+      "POST",
+      "/api/reservations",
+      recCookie,
+      {
+        branchId: seeded.branch1Id,
+        doctorId: seeded.docB1ActiveId,
+        patientName: "Grace Inside",
+        phone: "01012345678",
+        date: "2026-12-03",
+        time: "13:01",
+      },
+    );
+    expect(insideGrace.status).toBe(201);
+
+    const laterToday = await apiJson<{ reservation: ReservationDto }>(
+      baseUrl,
+      "POST",
+      "/api/reservations",
+      recCookie,
+      {
+        branchId: seeded.branch1Id,
+        doctorId: seeded.docB1ActiveId,
+        patientName: "Later Today",
+        phone: "01012345678",
+        date: "2026-12-03",
+        time: "23:59",
+      },
+    );
+    expect(laterToday.status).toBe(201);
+
+    // Exactly 1 year ahead (2027-12-03) -> 201; 1 day beyond (2027-12-04) -> 400 RESERVATION_TOO_FAR_AHEAD
+    const maxAllowed = await apiJson<{ reservation: ReservationDto }>(
+      baseUrl,
+      "POST",
+      "/api/reservations",
+      recCookie,
+      {
+        branchId: seeded.branch1Id,
+        doctorId: seeded.docB1ActiveId,
+        patientName: "One Year Ahead",
+        phone: "01012345678",
+        date: "2027-12-03",
+        time: "10:00",
+      },
+    );
+    expect(maxAllowed.status).toBe(201);
+
+    const tooFar = await apiJson<{ error: { code: string } }>(
+      baseUrl,
+      "POST",
+      "/api/reservations",
+      mgrCookie,
+      {
+        branchId: seeded.branch1Id,
+        doctorId: seeded.docB1ActiveId,
+        patientName: "Too Far Ahead",
+        phone: "01012345678",
+        date: "2027-12-04",
+        time: "10:00",
+      },
+    );
+    expect(tooFar.status).toBe(400);
+    expect(tooFar.body.error.code).toBe("RESERVATION_TOO_FAR_AHEAD");
+
+    // Midnight rollover in Cairo (+02:00):
+    // 2026-12-03T21:59:00Z = 2026-12-03 23:59 Cairo -> 2026-12-03 23:30 is allowed
+    const midnightCtx = await setupContext(new Date("2026-12-03T21:59:00Z"));
+    const recMidnight = await loginAs(
+      midnightCtx.baseUrl,
+      "rec_b1",
+      "RecPass12345!",
+    );
+    const beforeMidnight = await apiJson<{ reservation: ReservationDto }>(
+      midnightCtx.baseUrl,
+      "POST",
+      "/api/reservations",
+      recMidnight,
+      {
+        branchId: midnightCtx.seeded.branch1Id,
+        doctorId: midnightCtx.seeded.docB1ActiveId,
+        patientName: "Before Midnight",
+        phone: "01012345678",
+        date: "2026-12-03",
+        time: "23:30",
+      },
+    );
+    expect(beforeMidnight.status).toBe(201);
+
+    // 2026-12-03T22:01:00Z = 2026-12-04 00:01 Cairo -> 2026-12-03 is now yesterday in Cairo!
+    midnightCtx.setNow(new Date("2026-12-03T22:01:00Z"));
+    const afterMidnight = await apiJson<{ error: { code: string } }>(
+      midnightCtx.baseUrl,
+      "POST",
+      "/api/reservations",
+      recMidnight,
+      {
+        branchId: midnightCtx.seeded.branch1Id,
+        doctorId: midnightCtx.seeded.docB1ActiveId,
+        patientName: "After Midnight",
+        phone: "01012345678",
+        date: "2026-12-03",
+        time: "23:59",
+      },
+    );
+    expect(afterMidnight.status).toBe(400);
+    expect(afterMidnight.body.error.code).toBe("RESERVATION_IN_PAST");
+
+    // Summer DST (+03:00): 2026-07-15T10:30:00Z = 2026-07-15 13:30+03:00 Cairo (cutoff 13:00)
+    const summerCtx = await setupContext(new Date("2026-07-15T10:30:00Z"));
+    const recSummer = await loginAs(
+      summerCtx.baseUrl,
+      "rec_b1",
+      "RecPass12345!",
+    );
+    const summerPast = await apiJson<{ error: { code: string } }>(
+      summerCtx.baseUrl,
+      "POST",
+      "/api/reservations",
+      recSummer,
+      {
+        branchId: summerCtx.seeded.branch1Id,
+        doctorId: summerCtx.seeded.docB1ActiveId,
+        patientName: "Summer Cutoff",
+        phone: "01012345678",
+        date: "2026-07-15",
+        time: "12:59",
+      },
+    );
+    expect(summerPast.status).toBe(400);
+    expect(summerPast.body.error.code).toBe("RESERVATION_IN_PAST");
+
+    const summerOk = await apiJson<{ reservation: ReservationDto }>(
+      summerCtx.baseUrl,
+      "POST",
+      "/api/reservations",
+      recSummer,
+      {
+        branchId: summerCtx.seeded.branch1Id,
+        doctorId: summerCtx.seeded.docB1ActiveId,
+        patientName: "Summer Cutoff Ok",
+        phone: "01012345678",
+        date: "2026-07-15",
+        time: "13:00",
+      },
+    );
+    expect(summerOk.status).toBe(201);
+
+    // Winter (+02:00): 2026-01-15T10:30:00Z = 2026-01-15 12:30+02:00 Cairo (cutoff 12:00)
+    const winterCtx = await setupContext(new Date("2026-01-15T10:30:00Z"));
+    const recWinter = await loginAs(
+      winterCtx.baseUrl,
+      "rec_b1",
+      "RecPass12345!",
+    );
+    const winterPast = await apiJson<{ error: { code: string } }>(
+      winterCtx.baseUrl,
+      "POST",
+      "/api/reservations",
+      recWinter,
+      {
+        branchId: winterCtx.seeded.branch1Id,
+        doctorId: winterCtx.seeded.docB1ActiveId,
+        patientName: "Winter Cutoff",
+        phone: "01012345678",
+        date: "2026-01-15",
+        time: "11:59",
+      },
+    );
+    expect(winterPast.status).toBe(400);
+    expect(winterPast.body.error.code).toBe("RESERVATION_IN_PAST");
+
+    const winterOk = await apiJson<{ reservation: ReservationDto }>(
+      winterCtx.baseUrl,
+      "POST",
+      "/api/reservations",
+      recWinter,
+      {
+        branchId: winterCtx.seeded.branch1Id,
+        doctorId: winterCtx.seeded.docB1ActiveId,
+        patientName: "Winter Cutoff Ok",
+        phone: "01012345678",
+        date: "2026-01-15",
+        time: "12:00",
+      },
+    );
+    expect(winterOk.status).toBe(201);
+
+    // Leap year Feb 29 tests:
+    // 1) Today = 2027-02-28 -> max is 2028-02-28 (2028-02-29 is too far ahead)
+    const leapPreCtx = await setupContext(new Date("2027-02-28T10:00:00Z"));
+    const recLeapPre = await loginAs(
+      leapPreCtx.baseUrl,
+      "rec_b1",
+      "RecPass12345!",
+    );
+    const leapBoundaryOk = await apiJson<{ reservation: ReservationDto }>(
+      leapPreCtx.baseUrl,
+      "POST",
+      "/api/reservations",
+      recLeapPre,
+      {
+        branchId: leapPreCtx.seeded.branch1Id,
+        doctorId: leapPreCtx.seeded.docB1ActiveId,
+        patientName: "Feb Twenty Eight",
+        phone: "01012345678",
+        date: "2028-02-28",
+        time: "10:00",
+      },
+    );
+    expect(leapBoundaryOk.status).toBe(201);
+
+    const leapBoundaryTooFar = await apiJson<{ error: { code: string } }>(
+      leapPreCtx.baseUrl,
+      "POST",
+      "/api/reservations",
+      recLeapPre,
+      {
+        branchId: leapPreCtx.seeded.branch1Id,
+        doctorId: leapPreCtx.seeded.docB1ActiveId,
+        patientName: "Feb Twenty Nine",
+        phone: "01012345678",
+        date: "2028-02-29",
+        time: "10:00",
+      },
+    );
+    expect(leapBoundaryTooFar.status).toBe(400);
+    expect(leapBoundaryTooFar.body.error.code).toBe("RESERVATION_TOO_FAR_AHEAD");
+
+    // 2) Today = 2028-02-29 -> booking on 2028-02-29 allowed, max is 2029-02-28 (2029-03-01 rejected)
+    const leapDayCtx = await setupContext(new Date("2028-02-29T10:00:00Z"));
+    const recLeapDay = await loginAs(
+      leapDayCtx.baseUrl,
+      "rec_b1",
+      "RecPass12345!",
+    );
+    const onFeb29 = await apiJson<{ reservation: ReservationDto }>(
+      leapDayCtx.baseUrl,
+      "POST",
+      "/api/reservations",
+      recLeapDay,
+      {
+        branchId: leapDayCtx.seeded.branch1Id,
+        doctorId: leapDayCtx.seeded.docB1ActiveId,
+        patientName: "On Leap Day",
+        phone: "01012345678",
+        date: "2028-02-29",
+        time: "12:00",
+      },
+    );
+    expect(onFeb29.status).toBe(201);
+
+    const feb29PlusOneYear = await apiJson<{ reservation: ReservationDto }>(
+      leapDayCtx.baseUrl,
+      "POST",
+      "/api/reservations",
+      recLeapDay,
+      {
+        branchId: leapDayCtx.seeded.branch1Id,
+        doctorId: leapDayCtx.seeded.docB1ActiveId,
+        patientName: "Clamped Feb End",
+        phone: "01012345678",
+        date: "2029-02-28",
+        time: "12:00",
+      },
+    );
+    expect(feb29PlusOneYear.status).toBe(201);
+
+    const feb29Beyond = await apiJson<{ error: { code: string } }>(
+      leapDayCtx.baseUrl,
+      "POST",
+      "/api/reservations",
+      recLeapDay,
+      {
+        branchId: leapDayCtx.seeded.branch1Id,
+        doctorId: leapDayCtx.seeded.docB1ActiveId,
+        patientName: "Beyond Clamped",
+        phone: "01012345678",
+        date: "2029-03-01",
+        time: "12:00",
+      },
+    );
+    expect(feb29Beyond.status).toBe(400);
+    expect(feb29Beyond.body.error.code).toBe("RESERVATION_TOO_FAR_AHEAD");
+
+    // Verify rejected requests left zero audit rows or counter increments for failed attempts
+    for (const checkDb of [
+      db,
+      midnightCtx.db,
+      summerCtx.db,
+      winterCtx.db,
+      leapPreCtx.db,
+      leapDayCtx.db,
+    ]) {
+      const totalReservations = (
+        checkDb.prepare("SELECT COUNT(*) AS c FROM reservations").get() as {
+          c: number;
+        }
+      ).c;
+      const totalAudits = (
+        checkDb
+          .prepare(
+            "SELECT COUNT(*) AS c FROM audit_log WHERE action = 'reservation.created'",
+          )
+          .get() as { c: number }
+      ).c;
+      expect(totalAudits).toBe(totalReservations);
+    }
+  });
+
+  it("supports custom grace 0 and 240 and rejects invalid reservationPastGraceMinutes in createApp", async () => {
+    const { db, seeded } = await setupContext(new Date("2026-12-03T11:30:00Z"));
+    for (const invalidGrace of [-1, 241, 30.5, Number.NaN]) {
+      expect(() =>
+        createApp(db, {
+          nodeEnv: "test",
+          allowedOrigins: [ALLOWED_ORIGIN],
+          reservationPastGraceMinutes: invalidGrace,
+          sessionPruneIntervalMs: 0,
+        }),
+      ).toThrow(/reservationPastGraceMinutes/i);
+    }
+
+    // Custom grace = 0 (at 13:30 Cairo, 13:29 fails, 13:30 succeeds)
+    const zeroCtx = await setupContext(new Date("2026-12-03T11:30:00Z"), {
+      reservationPastGraceMinutes: 0,
+    });
+    const recZero = await loginAs(zeroCtx.baseUrl, "rec_b1", "RecPass12345!");
+    const zeroFail = await apiJson<{ error: { code: string } }>(
+      zeroCtx.baseUrl,
+      "POST",
+      "/api/reservations",
+      recZero,
+      {
+        branchId: zeroCtx.seeded.branch1Id,
+        doctorId: zeroCtx.seeded.docB1ActiveId,
+        patientName: "Zero Grace Fail",
+        phone: "01012345678",
+        date: "2026-12-03",
+        time: "13:29",
+      },
+    );
+    expect(zeroFail.status).toBe(400);
+    expect(zeroFail.body.error.code).toBe("RESERVATION_IN_PAST");
+
+    const zeroOk = await apiJson<{ reservation: ReservationDto }>(
+      zeroCtx.baseUrl,
+      "POST",
+      "/api/reservations",
+      recZero,
+      {
+        branchId: zeroCtx.seeded.branch1Id,
+        doctorId: zeroCtx.seeded.docB1ActiveId,
+        patientName: "Zero Grace Ok",
+        phone: "01012345678",
+        date: "2026-12-03",
+        time: "13:30",
+      },
+    );
+    expect(zeroOk.status).toBe(201);
+
+    // Custom grace = 240 (at 13:30 Cairo, 09:30 succeeds, 09:29 fails)
+    const maxCtx = await setupContext(new Date("2026-12-03T11:30:00Z"), {
+      reservationPastGraceMinutes: 240,
+    });
+    const recMax = await loginAs(maxCtx.baseUrl, "rec_b1", "RecPass12345!");
+    const maxFail = await apiJson<{ error: { code: string } }>(
+      maxCtx.baseUrl,
+      "POST",
+      "/api/reservations",
+      recMax,
+      {
+        branchId: maxCtx.seeded.branch1Id,
+        doctorId: maxCtx.seeded.docB1ActiveId,
+        patientName: "Max Grace Fail",
+        phone: "01012345678",
+        date: "2026-12-03",
+        time: "09:29",
+      },
+    );
+    expect(maxFail.status).toBe(400);
+    expect(maxFail.body.error.code).toBe("RESERVATION_IN_PAST");
+
+    const maxOk = await apiJson<{ reservation: ReservationDto }>(
+      maxCtx.baseUrl,
+      "POST",
+      "/api/reservations",
+      recMax,
+      {
+        branchId: maxCtx.seeded.branch1Id,
+        doctorId: maxCtx.seeded.docB1ActiveId,
+        patientName: "Max Grace Ok",
+        phone: "01012345678",
+        date: "2026-12-03",
+        time: "09:30",
+      },
+    );
+    expect(maxOk.status).toBe(201);
+    expect(seeded.branch1Id).toBeGreaterThan(0);
+  });
+
+  it("enforces doctor existence/branch/active checks, check precedence, double booking, and counter rollback", async () => {
+    const { db, baseUrl, seeded } = await setupContext(
+      new Date("2026-12-03T11:30:00Z"),
+    );
+    const recCookie = await loginAs(baseUrl, "rec_b1", "RecPass12345!");
+
+    // 1. Nonexistent doctor vs doctor from another branch return IDENTICAL 404 DOCTOR_NOT_FOUND
+    const missingDoc = await apiJson<{ error: { code: string; message: string } }>(
+      baseUrl,
+      "POST",
+      "/api/reservations",
+      recCookie,
+      {
+        branchId: seeded.branch1Id,
+        doctorId: 999999,
+        patientName: "Missing Doc",
+        phone: "01012345678",
+        date: "2026-12-03",
+        time: "14:00",
+      },
+    );
+    const otherBranchDoc = await apiJson<{
+      error: { code: string; message: string };
+    }>(baseUrl, "POST", "/api/reservations", recCookie, {
+      branchId: seeded.branch1Id,
+      doctorId: seeded.docB2ActiveId,
+      patientName: "Other Branch Doc",
+      phone: "01012345678",
+      date: "2026-12-03",
+      time: "14:00",
+    });
+    expect(missingDoc.status).toBe(404);
+    expect(otherBranchDoc.status).toBe(404);
+    expect(missingDoc.body.error.code).toBe("DOCTOR_NOT_FOUND");
+    expect(missingDoc.body).toEqual(otherBranchDoc.body);
+
+    // 2. Date limits take precedence over doctor checks
+    const pastBeforeInactiveDoc = await apiJson<{ error: { code: string } }>(
+      baseUrl,
+      "POST",
+      "/api/reservations",
+      recCookie,
+      {
+        branchId: seeded.branch1Id,
+        doctorId: seeded.docB1InactiveId,
+        patientName: "Past First",
+        phone: "01012345678",
+        date: "2026-12-02",
+        time: "10:00",
+      },
+    );
+    expect(pastBeforeInactiveDoc.status).toBe(400);
+    expect(pastBeforeInactiveDoc.body.error.code).toBe("RESERVATION_IN_PAST");
+
+    // 3. Inactive doctor -> 409 DOCTOR_INACTIVE (even if a reservation already exists on that slot)
+    db.prepare(
+      `INSERT INTO reservations (
+         reference, branch_id, doctor_id, patient_name, phone, date, time, room, status, created_by, created_at, updated_at
+       ) VALUES ('BR1-2026-9901', ?, ?, 'Existing', '01011111112', '2026-12-05', '11:00', NULL, 'booked', ?, '2026-12-03T13:30:00+02:00', '2026-12-03T13:30:00+02:00')`,
+    ).run(seeded.branch1Id, seeded.docB1InactiveId, seeded.recB1Id);
+
+    const inactiveDoc = await apiJson<{ error: { code: string } }>(
+      baseUrl,
+      "POST",
+      "/api/reservations",
+      recCookie,
+      {
+        branchId: seeded.branch1Id,
+        doctorId: seeded.docB1InactiveId,
+        patientName: "Inactive Doc",
+        phone: "01012345678",
+        date: "2026-12-05",
+        time: "11:00",
+      },
+    );
+    expect(inactiveDoc.status).toBe(409);
+    expect(inactiveDoc.body.error.code).toBe("DOCTOR_INACTIVE");
+
+    // 4. First valid booking consumes reference 0001
+    const firstBooking = await apiJson<{ reservation: ReservationDto }>(
+      baseUrl,
+      "POST",
+      "/api/reservations",
+      recCookie,
+      {
+        branchId: seeded.branch1Id,
+        doctorId: seeded.docB1ActiveId,
+        patientName: "First Booking",
+        phone: "01012345678",
+        date: "2026-12-05",
+        time: "11:00",
+      },
+    );
+    expect(firstBooking.status).toBe(201);
+    expect(firstBooking.body.reservation.reference).toBe("BR1-2026-0001");
+
+    // 5. Double booking -> 409 SLOT_TAKEN and rolls back counter (next valid booking gets 0002!)
+    const doubleBook = await apiJson<{ error: { code: string } }>(
+      baseUrl,
+      "POST",
+      "/api/reservations",
+      recCookie,
+      {
+        branchId: seeded.branch1Id,
+        doctorId: seeded.docB1ActiveId,
+        patientName: "Double Book",
+        phone: "01022334455",
+        date: "2026-12-05",
+        time: "11:00",
+      },
+    );
+    expect(doubleBook.status).toBe(409);
+    expect(doubleBook.body.error.code).toBe("SLOT_TAKEN");
+
+    // Cancel first booking, then rebook the freed slot -> gets 0002 (counter did NOT skip!)
+    const cancelled = await apiJson<{ reservation: ReservationDto }>(
+      baseUrl,
+      "PATCH",
+      `/api/reservations/${firstBooking.body.reservation.id}`,
+      recCookie,
+      { branchId: seeded.branch1Id, status: "cancelled" },
+    );
+    expect(cancelled.status).toBe(200);
+
+    const rebooked = await apiJson<{ reservation: ReservationDto }>(
+      baseUrl,
+      "POST",
+      "/api/reservations",
+      recCookie,
+      {
+        branchId: seeded.branch1Id,
+        doctorId: seeded.docB1ActiveId,
+        patientName: "Rebooked Patient",
+        phone: "01033445566",
+        date: "2026-12-05",
+        time: "11:00",
+      },
+    );
+    expect(rebooked.status).toBe(201);
+    expect(rebooked.body.reservation.reference).toBe("BR1-2026-0002");
+  });
+
+  it("enforces PATCH status transitions, manager-only corrections, cancelled finality, no-ops, payments, branch 404, role changes, and audit rules", async () => {
+    const { db, baseUrl, seeded, setNow } = await setupContext(
+      new Date("2026-12-03T11:30:00Z"),
+    );
+    const recCookie = await loginAs(baseUrl, "rec_b1", "RecPass12345!");
+    const mgrCookie = await loginAs(baseUrl, "mgr_main", "ManagerPass123!");
+
+    const createOne = async (time: string) => {
+      const res = await apiJson<{ reservation: ReservationDto }>(
+        baseUrl,
+        "POST",
+        "/api/reservations",
+        recCookie,
+        {
+          branchId: seeded.branch1Id,
+          doctorId: seeded.docB1ActiveId,
+          patientName: "Status Test Patient",
+          phone: "01012345678",
+          date: "2026-12-03",
+          time,
+        },
+      );
+      expect(res.status).toBe(201);
+      return res.body.reservation;
+    };
+
+    const resA = await createOne("14:00");
+    const resB = await createOne("14:30");
+    const resC = await createOne("15:00");
+
+    // Cross-branch PATCH -> 404 NOT_FOUND
+    const resB2 = await apiJson<{ reservation: ReservationDto }>(
+      baseUrl,
+      "POST",
+      "/api/reservations",
+      mgrCookie,
+      {
+        branchId: seeded.branch2Id,
+        doctorId: seeded.docB2ActiveId,
+        patientName: "Other Branch Patient",
+        phone: "01099887766",
+        date: "2026-12-03",
+        time: "14:00",
+      },
+    );
+    expect(resB2.status).toBe(201);
+
+    const crossBranchPatchRec = await apiJson<{ error: { code: string } }>(
+      baseUrl,
+      "PATCH",
+      `/api/reservations/${resB2.body.reservation.id}`,
+      recCookie,
+      { branchId: seeded.branch1Id, status: "completed" },
+    );
+    expect(crossBranchPatchRec.status).toBe(404);
+    expect(crossBranchPatchRec.body.error.code).toBe("NOT_FOUND");
+
+    // Unknown/non-status fields rejected with 400
+    const badPatchBody = await apiJson<{ error: { code: string } }>(
+      baseUrl,
+      "PATCH",
+      `/api/reservations/${resA.id}`,
+      recCookie,
+      { branchId: seeded.branch1Id, status: "completed", room: "Room 5" },
+    );
+    expect(badPatchBody.status).toBe(400);
+    expect(badPatchBody.body.error.code).toBe("VALIDATION_ERROR");
+
+    // Receptionist allowed transitions from booked: completed, no_show, cancelled
+    setNow(new Date("2026-12-03T11:35:00Z"));
+    const aCompleted = await apiJson<{ reservation: ReservationDto }>(
+      baseUrl,
+      "PATCH",
+      `/api/reservations/${resA.id}`,
+      recCookie,
+      { branchId: seeded.branch1Id, status: "completed" },
+    );
+    expect(aCompleted.status).toBe(200);
+    expect(aCompleted.body.reservation.status).toBe("completed");
+
+    const bNoShow = await apiJson<{ reservation: ReservationDto }>(
+      baseUrl,
+      "PATCH",
+      `/api/reservations/${resB.id}`,
+      recCookie,
+      { branchId: seeded.branch1Id, status: "no_show" },
+    );
+    expect(bNoShow.status).toBe(200);
+    expect(bNoShow.body.reservation.status).toBe("no_show");
+
+    // Same-status no-op -> 200, updated_at unchanged, no audit row (tested for both roles)
+    const beforeNoop = db
+      .prepare("SELECT updated_at FROM reservations WHERE id = ?")
+      .get(resA.id) as { updated_at: string };
+    const auditCountBeforeNoop = (
+      db.prepare("SELECT COUNT(*) AS c FROM audit_log").get() as { c: number }
+    ).c;
+
+    setNow(new Date("2026-12-03T11:45:00Z"));
+    const noopRec = await apiJson<{ reservation: ReservationDto }>(
+      baseUrl,
+      "PATCH",
+      `/api/reservations/${resA.id}`,
+      recCookie,
+      { branchId: seeded.branch1Id, status: "completed" },
+    );
+    expect(noopRec.status).toBe(200);
+    expect(noopRec.body.reservation.status).toBe("completed");
+    expect(
+      (
+        db
+          .prepare("SELECT updated_at FROM reservations WHERE id = ?")
+          .get(resA.id) as { updated_at: string }
+      ).updated_at,
+    ).toBe(beforeNoop.updated_at);
+    expect(
+      (db.prepare("SELECT COUNT(*) AS c FROM audit_log").get() as { c: number })
+        .c,
+    ).toBe(auditCountBeforeNoop);
+
+    // Receptionist attempting each manager-only correction -> 403 FORBIDDEN (no DB/audit changes)
+    const recCorrections: Array<{ id: number; to: string }> = [
+      { id: resA.id, to: "no_show" },
+      { id: resA.id, to: "booked" },
+      { id: resB.id, to: "completed" },
+      { id: resB.id, to: "booked" },
+    ];
+    for (const attempt of recCorrections) {
+      const denied = await apiJson<{ error: { code: string; message: string } }>(
+        baseUrl,
+        "PATCH",
+        `/api/reservations/${attempt.id}`,
+        recCookie,
+        { branchId: seeded.branch1Id, status: attempt.to },
+      );
+      expect(denied.status).toBe(403);
+      expect(denied.body.error.code).toBe("FORBIDDEN");
+      expect(denied.body.error.message).toMatch(/manager/i);
+    }
+    expect(
+      (db.prepare("SELECT COUNT(*) AS c FROM audit_log").get() as { c: number })
+        .c,
+    ).toBe(auditCountBeforeNoop);
+
+    // Manager performs all corrections: completed -> no_show -> completed -> booked -> no_show -> booked
+    for (const [id, to] of [
+      [resA.id, "no_show"],
+      [resA.id, "completed"],
+      [resA.id, "booked"],
+      [resB.id, "completed"],
+      [resB.id, "booked"],
+    ] as const) {
+      const corrected = await apiJson<{ reservation: ReservationDto }>(
+        baseUrl,
+        "PATCH",
+        `/api/reservations/${id}`,
+        mgrCookie,
+        { branchId: seeded.branch1Id, status: to },
+      );
+      expect(corrected.status).toBe(200);
+      expect(corrected.body.reservation.status).toBe(to);
+    }
+
+    // Disallowed transitions completed -> cancelled and no_show -> cancelled -> 409 INVALID_STATUS_TRANSITION for both roles
+    await apiJson(baseUrl, "PATCH", `/api/reservations/${resA.id}`, mgrCookie, {
+      branchId: seeded.branch1Id,
+      status: "completed",
+    });
+    for (const cookie of [recCookie, mgrCookie]) {
+      const disallowed = await apiJson<{ error: { code: string } }>(
+        baseUrl,
+        "PATCH",
+        `/api/reservations/${resA.id}`,
+        cookie,
+        { branchId: seeded.branch1Id, status: "cancelled" },
+      );
+      expect(disallowed.status).toBe(409);
+      expect(disallowed.body.error.code).toBe("INVALID_STATUS_TRANSITION");
+    }
+
+    // Cancelling resC with an active payment -> 409 RESERVATION_HAS_PAYMENT; after voiding -> 200
+    const txnId = insertPaymentForReservation(db, {
+      reference: "TXN-BR1-2026-0001",
+      idempotencyKey: "idem-resC-1",
+      branchId: seeded.branch1Id,
+      reservationId: resC.id,
+      doctorId: seeded.docB1ActiveId,
+      createdBy: seeded.recB1Id,
+      createdAt: "2026-12-03T13:30:00+02:00",
+      businessDate: "2026-12-03",
+    });
+
+    const cancelBlocked = await apiJson<{ error: { code: string } }>(
+      baseUrl,
+      "PATCH",
+      `/api/reservations/${resC.id}`,
+      mgrCookie,
+      { branchId: seeded.branch1Id, status: "cancelled" },
+    );
+    expect(cancelBlocked.status).toBe(409);
+    expect(cancelBlocked.body.error.code).toBe("RESERVATION_HAS_PAYMENT");
+
+    db.prepare(
+      "UPDATE transactions SET voided_at = ?, voided_by = ?, void_reason = ? WHERE id = ?",
+    ).run("2026-12-03T13:40:00+02:00", seeded.managerId, "Entered by mistake", txnId);
+
+    const cancelOk = await apiJson<{ reservation: ReservationDto }>(
+      baseUrl,
+      "PATCH",
+      `/api/reservations/${resC.id}`,
+      recCookie,
+      { branchId: seeded.branch1Id, status: "cancelled" },
+    );
+    expect(cancelOk.status).toBe(200);
+    expect(cancelOk.body.reservation.status).toBe("cancelled");
+
+    // Cancelled -> cancelled no-op is 200 for both roles
+    for (const cookie of [recCookie, mgrCookie]) {
+      const cancelNoop = await apiJson<{ reservation: ReservationDto }>(
+        baseUrl,
+        "PATCH",
+        `/api/reservations/${resC.id}`,
+        cookie,
+        { branchId: seeded.branch1Id, status: "cancelled" },
+      );
+      expect(cancelNoop.status).toBe(200);
+      expect(cancelNoop.body.reservation.status).toBe("cancelled");
+    }
+
+    // Cancelled -> booked/completed/no_show is 409 INVALID_STATUS_TRANSITION for BOTH receptionist and manager (never 403)
+    for (const cookie of [recCookie, mgrCookie]) {
+      for (const next of ["booked", "completed", "no_show"]) {
+        const outOfCancelled = await apiJson<{ error: { code: string } }>(
+          baseUrl,
+          "PATCH",
+          `/api/reservations/${resC.id}`,
+          cookie,
+          { branchId: seeded.branch1Id, status: next },
+        );
+        expect(outOfCancelled.status).toBe(409);
+        expect(outOfCancelled.body.error.code).toBe("INVALID_STATUS_TRANSITION");
+      }
+    }
+
+    // Role changed in DB between two requests takes effect immediately on next PATCH
+    // Promote rec_b1 to manager in DB -> correction now succeeds; demote back -> 403
+    db.prepare("UPDATE users SET role = 'manager', updated_at = ? WHERE id = ?").run(
+      "2026-12-03T13:50:00+02:00",
+      seeded.recB1Id,
+    );
+    const promotedCorrection = await apiJson<{ reservation: ReservationDto }>(
+      baseUrl,
+      "PATCH",
+      `/api/reservations/${resA.id}`,
+      recCookie,
+      { branchId: seeded.branch1Id, status: "no_show" },
+    );
+    expect(promotedCorrection.status).toBe(200);
+    expect(promotedCorrection.body.reservation.status).toBe("no_show");
+
+    db.prepare(
+      "UPDATE users SET role = 'receptionist', updated_at = ? WHERE id = ?",
+    ).run("2026-12-03T13:55:00+02:00", seeded.recB1Id);
+    const demotedDenied = await apiJson<{ error: { code: string } }>(
+      baseUrl,
+      "PATCH",
+      `/api/reservations/${resA.id}`,
+      recCookie,
+      { branchId: seeded.branch1Id, status: "booked" },
+    );
+    expect(demotedDenied.status).toBe(403);
+    expect(demotedDenied.body.error.code).toBe("FORBIDDEN");
+
+    // Verify audit_log rows for reservations contain only { branchId } or { branchId, from, to }
+    const auditRows = db
+      .prepare(
+        "SELECT id, user_id, action, entity, entity_id, details, created_at FROM audit_log WHERE entity = 'reservation' ORDER BY id ASC",
+      )
+      .all() as AuditRow[];
+    expect(auditRows.length).toBeGreaterThan(0);
+    for (const row of auditRows) {
+      const parsed = JSON.parse(row.details ?? "{}") as Record<string, unknown>;
+      if (row.action === "reservation.created") {
+        expect(Object.keys(parsed)).toEqual(["branchId"]);
+      } else {
+        expect(row.action).toBe("reservation.status_changed");
+        expect(Object.keys(parsed).sort()).toEqual(["branchId", "from", "to"]);
+      }
+      expect(row.details).not.toContain("Status Test Patient");
+      expect(row.details).not.toContain("01012345678");
+    }
+  });
+
+  it("never leaks patient names or phone numbers in logs, error responses, or audit details", async () => {
+    const { db, baseUrl, seeded, logs } = await setupContext(
+      new Date("2026-12-03T11:30:00Z"),
+    );
+    const recCookie = await loginAs(baseUrl, "rec_b1", "RecPass12345!");
+
+    const sensitiveName = "ياسمين عبدالعزيز";
+    const sensitivePhone = "01055667788";
+
+    const ok = await apiJson<{ reservation: ReservationDto }>(
+      baseUrl,
+      "POST",
+      "/api/reservations",
+      recCookie,
+      {
+        branchId: seeded.branch1Id,
+        doctorId: seeded.docB1ActiveId,
+        patientName: sensitiveName,
+        phone: sensitivePhone,
+        date: "2026-12-03",
+        time: "15:00",
+      },
+    );
+    expect(ok.status).toBe(201);
+
+    const conflict = await apiJson<{ error: { code: string; message: string } }>(
+      baseUrl,
+      "POST",
+      "/api/reservations",
+      recCookie,
+      {
+        branchId: seeded.branch1Id,
+        doctorId: seeded.docB1ActiveId,
+        patientName: sensitiveName,
+        phone: sensitivePhone,
+        date: "2026-12-03",
+        time: "15:00",
+      },
+    );
+    expect(conflict.status).toBe(409);
+    expect(JSON.stringify(conflict.body)).not.toContain(sensitiveName);
+    expect(JSON.stringify(conflict.body)).not.toContain(sensitivePhone);
+
+    const badValidation = await apiJson<{ error: { code: string } }>(
+      baseUrl,
+      "POST",
+      "/api/reservations",
+      recCookie,
+      {
+        branchId: seeded.branch1Id,
+        doctorId: seeded.docB1ActiveId,
+        patientName: `${sensitiveName} 999`,
+        phone: "01055667788-bad",
+        date: "2026-12-03",
+        time: "16:00",
+      },
+    );
+    expect(badValidation.status).toBe(400);
+    expect(JSON.stringify(badValidation.body)).not.toContain(sensitiveName);
+    expect(JSON.stringify(badValidation.body)).not.toContain("01055667788-bad");
+
+    const joinedLogs = logs.join("\n");
+    expect(joinedLogs).not.toContain(sensitiveName);
+    expect(joinedLogs).not.toContain(sensitivePhone);
+
+    const audits = db.prepare("SELECT details FROM audit_log").all() as Array<{
+      details: string | null;
+    }>;
+    const joinedAudits = audits.map((a) => a.details ?? "").join("\n");
+    expect(joinedAudits).not.toContain(sensitiveName);
+    expect(joinedAudits).not.toContain(sensitivePhone);
+  });
+
+  it("maps SQLite reservation and transaction guard errors without leaking raw SQLite messages", () => {
+    const slotErr = mapReservationDbError(
+      new Error(
+        "UNIQUE constraint failed: reservations.doctor_id, reservations.date, reservations.time",
+      ),
+    );
+    expect(slotErr?.statusCode).toBe(409);
+    expect(slotErr?.code).toBe("SLOT_TAKEN");
+
+    const finalErr = mapReservationDbError(
+      new Error("Cancelled reservations are final"),
+    );
+    expect(finalErr?.statusCode).toBe(409);
+    expect(finalErr?.code).toBe("INVALID_STATUS_TRANSITION");
+
+    const hasPaymentErr = mapReservationDbError(
+      new Error("Cannot cancel a reservation with an active payment"),
+    );
+    expect(hasPaymentErr?.statusCode).toBe(409);
+    expect(hasPaymentErr?.code).toBe("RESERVATION_HAS_PAYMENT");
+
+    const cancelledTxnErr = mapReservationDbError(
+      new Error("Cannot create a transaction for a cancelled reservation"),
+    );
+    expect(cancelledTxnErr?.statusCode).toBe(409);
+    expect(cancelledTxnErr?.code).toBe("RESERVATION_CANCELLED");
+
+    expect(mapReservationDbError(new Error("Something else"))).toBeNull();
+  });
+});

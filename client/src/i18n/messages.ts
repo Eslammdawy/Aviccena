@@ -275,6 +275,22 @@ export const messages = {
       "This user is already inactive. The list has been refreshed.",
     ALREADY_ACTIVE: "This user is already active. The list has been refreshed.",
     USERNAME_TAKEN: "A user with this username already exists.",
+    RESERVATION_IN_PAST:
+      "Reservation date and time cannot be in the past.",
+    RESERVATION_TOO_FAR_AHEAD:
+      "Reservation date cannot be more than one year ahead.",
+    DOCTOR_NOT_FOUND:
+      "The selected doctor was not found in this branch. The doctor list has been refreshed.",
+    DOCTOR_INACTIVE:
+      "The selected doctor is inactive and cannot accept new reservations.",
+    SLOT_TAKEN:
+      "This doctor is already booked for the selected date and time.",
+    INVALID_STATUS_TRANSITION:
+      "This reservation status change is not allowed. The schedule has been refreshed.",
+    RESERVATION_HAS_PAYMENT:
+      "Cannot cancel a reservation that has an active payment.",
+    RESERVATION_CANCELLED:
+      "Cannot record a payment for a cancelled reservation.",
     NOT_FOUND: "The requested item or branch was not found.",
     SERVICE_UNAVAILABLE:
       "Authentication service is temporarily busy. Please try again.",
@@ -328,6 +344,22 @@ export function mapApiErrorToMessage(error: ApiErrorInfo): string {
       return messages.errors.ALREADY_ACTIVE;
     case "USERNAME_TAKEN":
       return messages.errors.USERNAME_TAKEN;
+    case "RESERVATION_IN_PAST":
+      return messages.errors.RESERVATION_IN_PAST;
+    case "RESERVATION_TOO_FAR_AHEAD":
+      return messages.errors.RESERVATION_TOO_FAR_AHEAD;
+    case "DOCTOR_NOT_FOUND":
+      return messages.errors.DOCTOR_NOT_FOUND;
+    case "DOCTOR_INACTIVE":
+      return messages.errors.DOCTOR_INACTIVE;
+    case "SLOT_TAKEN":
+      return messages.errors.SLOT_TAKEN;
+    case "INVALID_STATUS_TRANSITION":
+      return messages.errors.INVALID_STATUS_TRANSITION;
+    case "RESERVATION_HAS_PAYMENT":
+      return messages.errors.RESERVATION_HAS_PAYMENT;
+    case "RESERVATION_CANCELLED":
+      return messages.errors.RESERVATION_CANCELLED;
     case "NOT_FOUND":
       return messages.errors.NOT_FOUND;
     case "SERVICE_UNAVAILABLE":

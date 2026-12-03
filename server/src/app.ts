@@ -14,7 +14,11 @@ import {
   pruneExpiredSessions,
   type SessionTimeoutConfig,
 } from "./auth/sessions.js";
-import { parseAllowedOrigins } from "./config/env.js";
+import {
+  DEFAULT_RESERVATION_PAST_GRACE_MINUTES,
+  MAX_RESERVATION_PAST_GRACE_MINUTES,
+  parseAllowedOrigins,
+} from "./config/env.js";
 import type { writeAuditLog } from "./db/audit.js";
 import { verifyDatabase } from "./db/connection.js";
 import { createApiAuthMiddleware } from "./middleware/auth.js";
@@ -27,6 +31,7 @@ import { requestLogger } from "./middleware/requestLogger.js";
 import { createAuthRouter } from "./routes/auth.js";
 import { createBranchesRouter } from "./routes/branches.js";
 import { createDoctorsRouter } from "./routes/doctors.js";
+import { createReservationsRouter } from "./routes/reservations.js";
 import { createUsersRouter } from "./routes/users.js";
 
 const DEFAULT_SESSION_PRUNE_INTERVAL_MS = 60 * 60 * 1000;
@@ -47,6 +52,7 @@ export interface CreateAppOptions {
   sessionPruneIntervalMs?: number;
   pruneRetentionDays?: number;
   pruneBatchSize?: number;
+  reservationPastGraceMinutes?: number;
   clientDistDir?: string;
   /**
    * Optional test-only hook for mounting extra `/api` routes inside the real
@@ -103,6 +109,19 @@ export function createApp(
   const trustProxy = options.trustProxy ?? 0;
   if (!Number.isInteger(trustProxy) || trustProxy < 0) {
     throw new Error("trustProxy must be an integer >= 0");
+  }
+
+  const reservationPastGraceMinutes =
+    options.reservationPastGraceMinutes ??
+    DEFAULT_RESERVATION_PAST_GRACE_MINUTES;
+  if (
+    !Number.isSafeInteger(reservationPastGraceMinutes) ||
+    reservationPastGraceMinutes < 0 ||
+    reservationPastGraceMinutes > MAX_RESERVATION_PAST_GRACE_MINUTES
+  ) {
+    throw new Error(
+      `reservationPastGraceMinutes must be an integer between 0 and ${MAX_RESERVATION_PAST_GRACE_MINUTES}`,
+    );
   }
 
   app.set("trust proxy", trustProxy > 0 ? trustProxy : false);
@@ -178,6 +197,15 @@ export function createApp(
       db,
       now,
       auditWriter: options.auditWriter,
+    }),
+  );
+  app.use(
+    "/api/reservations",
+    createReservationsRouter({
+      db,
+      now,
+      auditWriter: options.auditWriter,
+      pastGraceMinutes: reservationPastGraceMinutes,
     }),
   );
   app.use(
