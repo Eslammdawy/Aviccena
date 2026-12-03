@@ -1,10 +1,19 @@
+import fs from "node:fs";
+import path from "node:path";
+import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
   parseAllowedOrigins,
+  parseMaxTransactionAmountEgp,
   parseReservationPastGraceMinutes,
   parseServerEnv,
   parseTrustProxy,
 } from "./env.js";
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const repoRoot = path.resolve(__dirname, "../../..");
 
 describe("server env parsing and Origin/TrustProxy validation", () => {
   it("requires non-empty, wildcard-free exact origins in production and defaults safely in development", () => {
@@ -99,6 +108,7 @@ describe("server env parsing and Origin/TrustProxy validation", () => {
     expect(prodEnv.AUTH_RATE_LIMIT_IP_MAX).toBe(15);
     expect(prodEnv.AUTH_RATE_LIMIT_USER_MAX).toBe(25);
     expect(prodEnv.RESERVATION_PAST_GRACE_MINUTES).toBe(30);
+    expect(prodEnv.MAX_TRANSACTION_AMOUNT_EGP).toBe(1_000_000);
   });
 
   it("parses RESERVATION_PAST_GRACE_MINUTES as integer 0..240 and rejects invalid values", () => {
@@ -125,5 +135,85 @@ describe("server env parsing and Origin/TrustProxy validation", () => {
       RESERVATION_PAST_GRACE_MINUTES: "0",
     });
     expect(custom.RESERVATION_PAST_GRACE_MINUTES).toBe(0);
+  });
+
+  it("parses MAX_TRANSACTION_AMOUNT_EGP as integer 1..1000000000 and rejects invalid values without echoing secrets", () => {
+    expect(parseMaxTransactionAmountEgp(undefined)).toBe(1_000_000);
+    expect(parseMaxTransactionAmountEgp("1")).toBe(1);
+    expect(parseMaxTransactionAmountEgp(" 250000 ")).toBe(250_000);
+    expect(parseMaxTransactionAmountEgp("1000000000")).toBe(1_000_000_000);
+
+    for (const invalid of [
+      "",
+      "   ",
+      "0",
+      "-1",
+      "-500",
+      "100.5",
+      "1000000001",
+      "9007199254740992",
+      "secret-token-value",
+      "1e5",
+    ]) {
+      let thrownMessage = "";
+      try {
+        parseMaxTransactionAmountEgp(invalid);
+      } catch (err) {
+        thrownMessage = err instanceof Error ? err.message : String(err);
+      }
+      expect(thrownMessage).toMatch(/MAX_TRANSACTION_AMOUNT_EGP/i);
+      if (invalid.trim().length > 0 && invalid !== "1") {
+        expect(thrownMessage).not.toContain("secret-token-value");
+      }
+
+      expect(() =>
+        parseServerEnv({
+          NODE_ENV: "development",
+          MAX_TRANSACTION_AMOUNT_EGP: invalid,
+        }),
+      ).toThrow(/MAX_TRANSACTION_AMOUNT_EGP/i);
+    }
+
+    const custom = parseServerEnv({
+      NODE_ENV: "development",
+      MAX_TRANSACTION_AMOUNT_EGP: "50000",
+    });
+    expect(custom.MAX_TRANSACTION_AMOUNT_EGP).toBe(50_000);
+  });
+
+  it("documents MAX_TRANSACTION_AMOUNT_EGP in .env.example and keeps tracked files free of CURRENCY_MINOR_UNITS and piastres", () => {
+    const envExamplePath = path.join(repoRoot, ".env.example");
+    const envExample = fs.readFileSync(envExamplePath, "utf8");
+    expect(envExample).toContain("MAX_TRANSACTION_AMOUNT_EGP=1000000");
+    expect(envExample).not.toMatch(/CURRENCY_MINOR_UNITS/i);
+
+    const trackedOutput = execFileSync("git", ["ls-files"], {
+      cwd: repoRoot,
+      encoding: "utf8",
+    });
+    const trackedFiles = trackedOutput
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0);
+
+    for (const relPath of trackedFiles) {
+      if (relPath === "server/src/config/env.test.ts") {
+        continue;
+      }
+      const fullPath = path.join(repoRoot, relPath);
+      if (!fs.existsSync(fullPath)) {
+        continue;
+      }
+      const content = fs.readFileSync(fullPath, "utf8");
+      expect(content, `${relPath} should not contain CURRENCY_MINOR_UNITS`).not.toMatch(
+        /CURRENCY_MINOR_UNITS/i,
+      );
+      expect(content, `${relPath} should not contain piastres/piasters`).not.toMatch(
+        /piast/i,
+      );
+      expect(content, `${relPath} should not contain smallest currency unit`).not.toMatch(
+        /smallest currency unit/i,
+      );
+    }
   });
 });

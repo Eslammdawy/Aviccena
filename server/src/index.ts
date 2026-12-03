@@ -39,6 +39,7 @@ const app = createApp(db, {
     maxUserAttempts: env.AUTH_RATE_LIMIT_USER_MAX,
   },
   reservationPastGraceMinutes: env.RESERVATION_PAST_GRACE_MINUTES,
+  maxTransactionAmountEgp: env.MAX_TRANSACTION_AMOUNT_EGP,
 });
 
 const server = app.listen(env.PORT, env.HOST, () => {

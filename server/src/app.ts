@@ -15,7 +15,9 @@ import {
   type SessionTimeoutConfig,
 } from "./auth/sessions.js";
 import {
+  DEFAULT_MAX_TRANSACTION_AMOUNT_EGP,
   DEFAULT_RESERVATION_PAST_GRACE_MINUTES,
+  MAX_CONFIGURABLE_TRANSACTION_AMOUNT_EGP,
   MAX_RESERVATION_PAST_GRACE_MINUTES,
   parseAllowedOrigins,
 } from "./config/env.js";
@@ -32,6 +34,7 @@ import { createAuthRouter } from "./routes/auth.js";
 import { createBranchesRouter } from "./routes/branches.js";
 import { createDoctorsRouter } from "./routes/doctors.js";
 import { createReservationsRouter } from "./routes/reservations.js";
+import { createTransactionsRouter } from "./routes/transactions.js";
 import { createUsersRouter } from "./routes/users.js";
 
 const DEFAULT_SESSION_PRUNE_INTERVAL_MS = 60 * 60 * 1000;
@@ -53,6 +56,7 @@ export interface CreateAppOptions {
   pruneRetentionDays?: number;
   pruneBatchSize?: number;
   reservationPastGraceMinutes?: number;
+  maxTransactionAmountEgp?: number;
   clientDistDir?: string;
   /**
    * Optional test-only hook for mounting extra `/api` routes inside the real
@@ -121,6 +125,18 @@ export function createApp(
   ) {
     throw new Error(
       `reservationPastGraceMinutes must be an integer between 0 and ${MAX_RESERVATION_PAST_GRACE_MINUTES}`,
+    );
+  }
+
+  const maxTransactionAmountEgp =
+    options.maxTransactionAmountEgp ?? DEFAULT_MAX_TRANSACTION_AMOUNT_EGP;
+  if (
+    !Number.isSafeInteger(maxTransactionAmountEgp) ||
+    maxTransactionAmountEgp < 1 ||
+    maxTransactionAmountEgp > MAX_CONFIGURABLE_TRANSACTION_AMOUNT_EGP
+  ) {
+    throw new Error(
+      `maxTransactionAmountEgp must be an integer between 1 and ${MAX_CONFIGURABLE_TRANSACTION_AMOUNT_EGP}`,
     );
   }
 
@@ -206,6 +222,15 @@ export function createApp(
       now,
       auditWriter: options.auditWriter,
       pastGraceMinutes: reservationPastGraceMinutes,
+    }),
+  );
+  app.use(
+    "/api/transactions",
+    createTransactionsRouter({
+      db,
+      now,
+      auditWriter: options.auditWriter,
+      maxTransactionAmountEgp,
     }),
   );
   app.use(

@@ -116,6 +116,40 @@ describe("calculateSplit", () => {
     expect(resMax.doctorAmount).toBeGreaterThanOrEqual(0);
   });
 
+  it("handles configured transaction caps (1,000,000 and 1,000,000,000 EGP) at largest rates without overflow", () => {
+    for (const amount of [1_000_000, 1_000_000_000]) {
+      const fullClinic = calculateSplit(amount, "clinic", 10_000, 0);
+      expect(fullClinic).toEqual({
+        clinicRateBp: 10_000,
+        platformRateBp: 0,
+        doctorRateBp: 0,
+        clinicAmount: amount,
+        platformAmount: 0,
+        doctorAmount: 0,
+      });
+
+      const vezeetaSplit = calculateSplit(amount, "vezeeta", 6667, 3333);
+      expect(
+        vezeetaSplit.clinicAmount +
+          vezeetaSplit.platformAmount +
+          vezeetaSplit.doctorAmount,
+      ).toBe(amount);
+      expect(vezeetaSplit.clinicAmount).toBeGreaterThanOrEqual(0);
+      expect(vezeetaSplit.platformAmount).toBeGreaterThanOrEqual(0);
+      expect(vezeetaSplit.doctorAmount).toBeGreaterThanOrEqual(0);
+
+      const maxPlatform = calculateSplit(amount, "vezeeta", 0, 10_000);
+      expect(maxPlatform).toEqual({
+        clinicRateBp: 0,
+        platformRateBp: 10_000,
+        doctorRateBp: 0,
+        clinicAmount: 0,
+        platformAmount: amount,
+        doctorAmount: 0,
+      });
+    }
+  });
+
   it("always produces non-negative shares summing exactly to amount across edge combinations", () => {
     const amounts = [1, 2, 3, 5, 7, 99, 100, 101, 250, 999, 10_001];
     const rates = [0, 1, 3333, 5000, 6667, 9999, 10_000];

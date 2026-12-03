@@ -43,7 +43,7 @@ function roundHalfUpBasisPoints(amount: number, rateBp: number): number {
 }
 
 /**
- * Splits an integer monetary amount (in smallest currency unit) using integer basis points.
+ * Splits an integer monetary amount (in whole EGP) using integer basis points.
  * Uses BigInt half-up rounding for clinic first, caps platform at remaining amount,
  * and assigns the remainder to the doctor so shares always sum exactly to `amount`.
  */

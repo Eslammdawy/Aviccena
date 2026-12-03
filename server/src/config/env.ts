@@ -22,6 +22,8 @@ export const DEFAULT_AUTH_RATE_LIMIT_USER_MAX = 30;
 export const MAX_TRUST_PROXY_HOPS = 10;
 export const DEFAULT_RESERVATION_PAST_GRACE_MINUTES = 30;
 export const MAX_RESERVATION_PAST_GRACE_MINUTES = 240;
+export const DEFAULT_MAX_TRANSACTION_AMOUNT_EGP = 1_000_000;
+export const MAX_CONFIGURABLE_TRANSACTION_AMOUNT_EGP = 1_000_000_000;
 
 export function parseAllowedOrigins(
   raw: string | undefined,
@@ -146,6 +148,32 @@ export function parseReservationPastGraceMinutes(raw: string | undefined): numbe
   return minutes;
 }
 
+export function parseMaxTransactionAmountEgp(raw: string | undefined): number {
+  if (raw === undefined) {
+    return DEFAULT_MAX_TRANSACTION_AMOUNT_EGP;
+  }
+
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    throw new Error(
+      `MAX_TRANSACTION_AMOUNT_EGP must be an integer between 1 and ${MAX_CONFIGURABLE_TRANSACTION_AMOUNT_EGP}`,
+    );
+  }
+
+  const amount = Number(trimmed);
+  if (
+    !Number.isSafeInteger(amount) ||
+    amount < 1 ||
+    amount > MAX_CONFIGURABLE_TRANSACTION_AMOUNT_EGP
+  ) {
+    throw new Error(
+      `MAX_TRANSACTION_AMOUNT_EGP must be an integer between 1 and ${MAX_CONFIGURABLE_TRANSACTION_AMOUNT_EGP}`,
+    );
+  }
+
+  return amount;
+}
+
 const baseEnvSchema = z.object({
   NODE_ENV: z
     .enum(["development", "test", "production"])
@@ -192,6 +220,7 @@ const baseEnvSchema = z.object({
     .max(5000)
     .default(DEFAULT_AUTH_RATE_LIMIT_USER_MAX),
   RESERVATION_PAST_GRACE_MINUTES: z.string().optional(),
+  MAX_TRANSACTION_AMOUNT_EGP: z.string().optional(),
 });
 
 export interface ServerEnv {
@@ -209,6 +238,7 @@ export interface ServerEnv {
   AUTH_RATE_LIMIT_IP_MAX: number;
   AUTH_RATE_LIMIT_USER_MAX: number;
   RESERVATION_PAST_GRACE_MINUTES: number;
+  MAX_TRANSACTION_AMOUNT_EGP: number;
 }
 
 export function parseServerEnv(
@@ -229,6 +259,9 @@ export function parseServerEnv(
   const trustProxy = parseTrustProxy(parsed.data.TRUST_PROXY);
   const reservationPastGraceMinutes = parseReservationPastGraceMinutes(
     parsed.data.RESERVATION_PAST_GRACE_MINUTES,
+  );
+  const maxTransactionAmountEgp = parseMaxTransactionAmountEgp(
+    parsed.data.MAX_TRANSACTION_AMOUNT_EGP,
   );
 
   if (
@@ -259,6 +292,7 @@ export function parseServerEnv(
     AUTH_RATE_LIMIT_IP_MAX: parsed.data.AUTH_RATE_LIMIT_IP_MAX,
     AUTH_RATE_LIMIT_USER_MAX: parsed.data.AUTH_RATE_LIMIT_USER_MAX,
     RESERVATION_PAST_GRACE_MINUTES: reservationPastGraceMinutes,
+    MAX_TRANSACTION_AMOUNT_EGP: maxTransactionAmountEgp,
   };
 }
 
