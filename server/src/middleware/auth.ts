@@ -39,6 +39,9 @@ export const AUTH_DENIAL_MESSAGES = {
   UNAUTHENTICATED: "Authentication required",
   PASSWORD_CHANGE_REQUIRED: "Password change required",
   FORBIDDEN: "Access denied",
+  DATE_OUT_OF_WINDOW: "Date is outside the allowed history window",
+  MANAGER_ONLY_OPTION: "This option is available to managers only",
+  STATUS_CHANGE_MANAGER_ONLY: "Only a manager can make this status change",
   NOT_FOUND: "Resource not found",
   BRANCH_NOT_FOUND: "Branch not found",
 } as const;

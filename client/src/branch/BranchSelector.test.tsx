@@ -296,7 +296,7 @@ describe("BranchSelector and branch-scoped workspace isolation", () => {
     expect(setItemSpy).not.toHaveBeenCalled();
   });
 
-  it("refetches /api/branches, resets selection, clears state, and shows notice on 403 FORBIDDEN naming a branch", async () => {
+  it("refetches /api/branches, resets selection, clears state, and shows notice on 403 FORBIDDEN regardless of server message", async () => {
     const user = userEvent.setup();
     const b1 = makeBranch(1, "BR1", "Downtown");
     const b2 = makeBranch(2, "BR2", "Westbay");
@@ -321,7 +321,7 @@ describe("BranchSelector and branch-scoped workspace isolation", () => {
       }
       if (call.url === "/api/test-protected") {
         return jsonResponse(403, {
-          error: { code: "FORBIDDEN", message: "Access denied for branch 2" },
+          error: { code: "FORBIDDEN", message: "Completely generic access denial" },
         });
       }
       return jsonResponse(200, { status: "ok", database: "connected" });
@@ -351,5 +351,72 @@ describe("BranchSelector and branch-scoped workspace isolation", () => {
       "Downtown",
     );
     expect(screen.getByTestId("stored-patient-note")).toHaveTextContent("");
+  });
+
+  it("never triggers branch reset on non-FORBIDDEN 403 codes even if server message mentions branch", async () => {
+    const user = userEvent.setup();
+    const b1 = makeBranch(1, "BR1", "Downtown");
+    const b2 = makeBranch(2, "BR2", "Westbay");
+    const recUser = makeUser({
+      role: "receptionist",
+      defaultBranchId: 1,
+      branches: [b1, b2],
+    });
+
+    let branchFetchCount = 0;
+    const nonBranchCodes = [
+      "DATE_OUT_OF_WINDOW",
+      "MANAGER_ONLY_OPTION",
+      "STATUS_CHANGE_MANAGER_ONLY",
+      "SOME_FUTURE_PAYOUT_CODE",
+    ];
+    let codeIndex = 0;
+
+    installFetchMock(async (call) => {
+      if (call.url === "/api/auth/me") {
+        return jsonResponse(200, { user: recUser });
+      }
+      if (call.url === "/api/branches") {
+        branchFetchCount += 1;
+        return jsonResponse(200, { branches: [b1, b2], defaultBranchId: 1 });
+      }
+      if (call.url === "/api/test-protected") {
+        const code = nonBranchCodes[codeIndex] ?? "DATE_OUT_OF_WINDOW";
+        codeIndex += 1;
+        return jsonResponse(403, {
+          error: {
+            code,
+            message: "This branch message text must be ignored",
+          },
+        });
+      }
+      return jsonResponse(200, { status: "ok", database: "connected" });
+    });
+
+    renderWorkspace();
+
+    const select = (await screen.findByLabelText(
+      messages.branchSelector.label,
+    )) as HTMLSelectElement;
+    await user.selectOptions(select, "2");
+    await user.type(
+      await screen.findByLabelText("Patient note"),
+      "Preserved across non-branch 403",
+    );
+
+    for (let i = 0; i < nonBranchCodes.length; i += 1) {
+      await user.click(
+        screen.getByRole("button", { name: "Trigger Protected Call" }),
+      );
+    }
+
+    expect(branchFetchCount).toBe(1);
+    expect(select.value).toBe("2");
+    expect(screen.getByTestId("stored-patient-note")).toHaveTextContent(
+      "Preserved across non-branch 403",
+    );
+    expect(
+      screen.queryByText(messages.notices.branchAccessUpdated),
+    ).not.toBeInTheDocument();
   });
 });

@@ -109,6 +109,9 @@ const VALIDATION_MESSAGE_MAP: Readonly<Record<string, string>> = {
     "Room may contain only Arabic or Latin letters, digits, spaces, and - / . # ( ).",
   "Date must be in YYYY-MM-DD format": "Enter a valid date (YYYY-MM-DD).",
   "Date must be a valid calendar date": "Enter a valid calendar date.",
+  "Date cannot be in the future": "Date cannot be in the future.",
+  "fromDate cannot be after toDate": "Start date cannot be after end date.",
+  "Date range cannot exceed 31 days": "Date range cannot exceed 31 days.",
   "Time must be in 24-hour HH:MM format (00:00-23:59)":
     "Enter a valid 24-hour time (HH:MM).",
   "Selected doctor does not match the reservation":
@@ -196,7 +199,9 @@ export const messages = {
   shell: {
     activeBranchLabel: "Active branch",
     signedInAs: "Signed in as",
-    workspaceNavLink: "Workspace",
+    navAriaLabel: "Workspace navigation",
+    receptionNavLink: "Reception",
+    billingNavLink: "Billing",
     usersNavLink: "Users",
     changePasswordLink: "Change password",
     logoutButton: "Log out",
@@ -468,6 +473,133 @@ export const messages = {
       },
     },
   },
+  billing: {
+    pageTitle: "Billing",
+    pageSubtitle:
+      "Review branch bills, payment method totals, and per-doctor share breakdowns.",
+    filtersSectionTitle: "Billing filters",
+    modeLabel: "Date mode",
+    singleDayMode: "Single day",
+    dateRangeMode: "Date range",
+    buttons: {
+      previousDay: "Previous day",
+      today: "Today",
+      nextDay: "Next day",
+      refresh: "Refresh",
+      refreshing: "Refreshing...",
+      loadMore: "Load more",
+      loadingMore: "Loading more...",
+    },
+    filters: {
+      dateLabel: "Business date",
+      fromDateLabel: "From date",
+      toDateLabel: "To date",
+      doctorLabel: "Filter by doctor",
+      allDoctors: "All doctors",
+      paymentMethodLabel: "Filter by payment method",
+      allPaymentMethods: "All payment methods",
+      showVoidedLabel: "Show voided",
+    },
+    validation: {
+      invalidDate: "Enter a valid date.",
+      rangeOrderInvalid: "Start date cannot be after end date.",
+      rangeTooLong: "Date range cannot exceed 31 days.",
+      dateInFuture: "Date cannot be in the future.",
+    },
+    states: {
+      loadingBills: "Loading bills...",
+      loadErrorPrefix: "Unable to load bills.",
+      loadMoreErrorPrefix: "Unable to load more bills.",
+      updating: "Updating",
+      outOfDate: "Out of date",
+      emptyByDoctorVoided: "Bills exist but were voided.",
+      emptyByDoctorNone: "No bills for this selection.",
+      emptyBillsVoided: "Bills exist but were voided.",
+      emptyBillsNone: "No bills found for the selected date and filters.",
+    },
+    summary: {
+      headingSingleDay: "Total for the day",
+      headingRange: "Total for the selected range",
+      filteredViewLabel: "Filtered view, not the full day",
+      billCountLabel: "Bills",
+      totalAmountLabel: "Total",
+      clinicShareLabel: "Clinic share",
+      vezeetaShareLabel: "Vezeeta share",
+      doctorsShareLabel: "Doctors' shares",
+      doctorsSharesSingleDay: "Doctors' shares",
+      cashReceivedSingleDay: "Cash received",
+      doctorsSharesRange: "Doctors' shares (selected range)",
+      cashReceivedRange: "Cash received (selected range)",
+      doctorsShareFiltered: "Doctors' share (filtered)",
+      cashReceivedFiltered: "Cash received (filtered)",
+      doctorsExceedCash: (formattedDiff: string) =>
+        `Doctors' shares are ${formattedDiff} more than the cash received.`,
+      voidedNote: (count: number, formattedAmount: string) =>
+        count === 1
+          ? `Voided: 1 bill (${formattedAmount})`
+          : `Voided: ${count} bills (${formattedAmount})`,
+      paymentMethodCaption: "Amounts by payment method",
+      paymentMethodColumns: {
+        method: "Method",
+        bills: "Bills",
+        total: "Total",
+        clinic: "Clinic",
+        vezeeta: "Vezeeta",
+        doctors: "Doctors",
+      },
+      totalRowLabel: "Total",
+      byDoctorHeadingSingleDay: "Per-doctor summary",
+      byDoctorHeadingRange: "Total for the range",
+      byDoctorCaptionSingleDay: "Per-doctor summary",
+      byDoctorCaptionRange: "Total for the range",
+      byDoctorColumns: {
+        doctor: "Doctor",
+        bills: "Bills",
+        total: "Total",
+        doctorShare: "Doctor's share",
+        cash: "Cash",
+        card: "Card",
+        insurance: "Insurance",
+        bankTransfer: "Bank transfer",
+      },
+    },
+    list: {
+      heading: "Bills",
+      caption: "Bills list",
+      columns: {
+        reference: "Reference",
+        reservation: "Reservation",
+        doctor: "Doctor",
+        source: "Source",
+        method: "Method",
+        amount: "Amount",
+        clinic: "Clinic",
+        vezeeta: "Vezeeta",
+        doctorShare: "Doctor share",
+        time: "Time",
+        status: "Status",
+      },
+      voidedTag: "Voided",
+      voidedAtLabel: "Voided at",
+      voidReasonLabel: "Void reason",
+      inactiveDoctorTag: "Inactive",
+      inactiveDoctorFallback: "Inactive doctor",
+      nonePlaceholder: "—",
+      roundingFootnote:
+        "Amounts are rounded to whole pounds, so they can differ slightly from the percentage.",
+    },
+    patientSources: {
+      doctor_referral: "Doctor referral",
+      clinic: "Clinic",
+      vezeeta: "Vezeeta",
+    },
+    paymentMethods: {
+      cash: "Cash",
+      card: "Card",
+      insurance: "Insurance",
+      bank_transfer: "Bank transfer",
+    },
+  },
   errors: {
     INVALID_CREDENTIALS: "Invalid username or password.",
     UNAUTHENTICATED: "Your session ended. Please sign in again.",
@@ -480,6 +612,9 @@ export const messages = {
     rateLimitedWithRetry: (seconds: number) =>
       `Too many attempts. Please try again in ${seconds} seconds.`,
     FORBIDDEN: "You do not have permission to perform this action.",
+    DATE_OUT_OF_WINDOW: "That date is outside the available history window.",
+    MANAGER_ONLY_OPTION: "This option is available to managers only.",
+    STATUS_CHANGE_MANAGER_ONLY: "Only a manager can make this status change.",
     SELF_ACTION_NOT_ALLOWED:
       "Another manager must perform this action. Use Change Password to update your own password.",
     LAST_MANAGER_REQUIRED: "At least one active manager account is required.",
@@ -602,6 +737,12 @@ export function mapApiErrorToMessage(error: ApiErrorInfo): string {
         : messages.errors.RATE_LIMITED;
     case "FORBIDDEN":
       return messages.errors.FORBIDDEN;
+    case "DATE_OUT_OF_WINDOW":
+      return messages.errors.DATE_OUT_OF_WINDOW;
+    case "MANAGER_ONLY_OPTION":
+      return messages.errors.MANAGER_ONLY_OPTION;
+    case "STATUS_CHANGE_MANAGER_ONLY":
+      return messages.errors.STATUS_CHANGE_MANAGER_ONLY;
     case "SELF_ACTION_NOT_ALLOWED":
       return messages.errors.SELF_ACTION_NOT_ALLOWED;
     case "LAST_MANAGER_REQUIRED":

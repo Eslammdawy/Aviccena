@@ -414,14 +414,24 @@ export function createTransactionsRouter(deps: TransactionsRouterDeps): Router {
           if (
             query.fromDate !== undefined ||
             query.toDate !== undefined ||
-            query.includeVoided ||
-            (query.date !== undefined && query.date < earliestReceptionistDate)
+            query.includeVoided
           ) {
             next(
               createAuthDenialError(
                 403,
-                "FORBIDDEN",
-                AUTH_DENIAL_MESSAGES.FORBIDDEN,
+                "MANAGER_ONLY_OPTION",
+                AUTH_DENIAL_MESSAGES.MANAGER_ONLY_OPTION,
+              ),
+            );
+            return;
+          }
+
+          if (query.date !== undefined && query.date < earliestReceptionistDate) {
+            next(
+              createAuthDenialError(
+                403,
+                "DATE_OUT_OF_WINDOW",
+                AUTH_DENIAL_MESSAGES.DATE_OUT_OF_WINDOW,
               ),
             );
             return;

@@ -241,6 +241,117 @@ describe("RTL readiness, mixed Arabic/English display, and static client safety 
     ).toHaveAttribute("dir", "ltr");
   });
 
+  it("renders BillingScreen cleanly in dir='rtl' with dir='auto' names and void reasons and dir='ltr' amounts and times", async () => {
+    applyDocumentLocale("ar");
+    expect(document.documentElement.dir).toBe("rtl");
+
+    const b1 = makeBranch(1, "BR1", "الفرع الرئيسي Downtown");
+    const manager = makeUser({
+      id: 1,
+      role: "manager",
+      fullName: "د. سارة Ahmed",
+      defaultBranchId: 1,
+      branches: [b1],
+    });
+
+    installFetchMock(async (call) => {
+      if (call.url === "/api/auth/me") {
+        return jsonResponse(200, { user: manager });
+      }
+      if (call.url === "/api/branches") {
+        return jsonResponse(200, { branches: [b1], defaultBranchId: 1 });
+      }
+      if (call.url.startsWith("/api/doctors")) {
+        return jsonResponse(200, {
+          doctors: [
+            {
+              id: 1,
+              name: "د. سارة Ahmed",
+              specialty: "Cardiology قلب",
+              active: true,
+            },
+          ],
+        });
+      }
+      if (call.url.startsWith("/api/transactions")) {
+        return jsonResponse(200, {
+          transactions: [
+            {
+              id: 50,
+              reference: "BR1-INV-2026-0050",
+              branchId: 1,
+              doctorId: 1,
+              reservationId: null,
+              reservationReference: null,
+              businessDate: "2026-12-06",
+              amount: 1250,
+              clinicAmount: 375,
+              platformAmount: 0,
+              doctorAmount: 875,
+              clinicRateBp: 3000,
+              platformRateBp: 0,
+              doctorRateBp: 7000,
+              patientSource: "clinic",
+              paymentMethod: "cash",
+              createdAt: "2026-12-06T14:25:00+02:00",
+              voided: true,
+              voidedAt: "2026-12-06T15:10:00+02:00",
+              voidReason: "خطأ في المبلغ Wrong amount",
+            },
+          ],
+          nextBeforeId: null,
+          summary: {
+            billCount: 0,
+            totalAmount: 0,
+            clinicAmount: 0,
+            platformAmount: 0,
+            doctorAmount: 0,
+            voidedCount: 1,
+            voidedAmount: 1250,
+            byPaymentMethod: {
+              cash: { billCount: 0, totalAmount: 0, clinicAmount: 0, platformAmount: 0, doctorAmount: 0 },
+              card: { billCount: 0, totalAmount: 0, clinicAmount: 0, platformAmount: 0, doctorAmount: 0 },
+              insurance: { billCount: 0, totalAmount: 0, clinicAmount: 0, platformAmount: 0, doctorAmount: 0 },
+              bank_transfer: { billCount: 0, totalAmount: 0, clinicAmount: 0, platformAmount: 0, doctorAmount: 0 },
+            },
+            byDoctor: [],
+            appliedFilters: { doctorId: null, paymentMethod: null },
+          },
+          dateWindow: {
+            earliestDate: null,
+            latestDate: "2026-12-06",
+          },
+        });
+      }
+      return jsonResponse(200, { status: "ok", database: "connected" });
+    });
+
+    render(
+      <MemoryRouter initialEntries={["/billing"]}>
+        <AppShell />
+      </MemoryRouter>,
+    );
+
+    expect(
+      await screen.findByRole("heading", { name: messages.billing.pageTitle }),
+    ).toBeInTheDocument();
+
+    const billRefEl = await screen.findByText("BR1-INV-2026-0050");
+    expect(billRefEl).toHaveAttribute("dir", "ltr");
+
+    const billsTable = billRefEl.closest("table")!;
+    const doctorEl = billsTable.querySelector("bdi")!;
+    expect(doctorEl).toHaveTextContent("د. سارة Ahmed");
+    expect(doctorEl).toHaveAttribute("dir", "auto");
+    expect(screen.getByText("خطأ في المبلغ Wrong amount")).toHaveAttribute(
+      "dir",
+      "auto",
+    );
+    expect(billsTable.textContent).toContain("1,250 EGP");
+    expect(screen.getByText("14:25")).toHaveAttribute("dir", "ltr");
+    expect(screen.getByText("15:10")).toHaveAttribute("dir", "ltr");
+  });
+
   it("contains zero forbidden physical-direction Tailwind classes, test imports, or browser storage calls in production client code", () => {
     const prodFiles = collectProductionSourceFiles(CLIENT_SRC_DIR);
     expect(prodFiles.length).toBeGreaterThan(5);

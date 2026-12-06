@@ -3743,19 +3743,33 @@ describe("GET /api/transactions bills list and summary API", () => {
       .prepare("SELECT last_activity_at, idle_expires_at FROM sessions WHERE user_id = ?")
       .get(seed.recB1Id) as { last_activity_at: string; idle_expires_at: string };
 
-    // Receptionist accessing unauthorized branch 2 or nonexistent branch 9999 -> 403
+    // Receptionist accessing unauthorized branch 2 or nonexistent branch 9999 -> 403 FORBIDDEN,
+    // even when requesting an out-of-window date, date range, or includeVoided=true (branch access checked first)
     for (const forbiddenBranch of [seed.branch2Id, 9999]) {
-      const res = await apiJson<ErrorResponseBody>(
-        server.baseUrl,
-        "GET",
-        `/api/transactions?branchId=${forbiddenBranch}`,
-        recCookie,
-      );
-      expect(res.status).toBe(403);
-      expect(res.body.error.code).toBe("FORBIDDEN");
+      for (const extraParams of [
+        "",
+        "&date=2026-11-25",
+        "&fromDate=2026-12-01&toDate=2026-12-03",
+        "&includeVoided=true",
+      ]) {
+        const res = await apiJson<ErrorResponseBody>(
+          server.baseUrl,
+          "GET",
+          `/api/transactions?branchId=${forbiddenBranch}${extraParams}`,
+          recCookie,
+        );
+        expect(res.status).toBe(403);
+        expect(res.body).toEqual({
+          error: {
+            code: "FORBIDDEN",
+            message: "Access denied",
+          },
+        });
+        expect("details" in res.body.error).toBe(false);
+      }
     }
 
-    // Receptionist requesting an older date outside the default 7-day window, any range, or includeVoided=true -> 403
+    // Receptionist requesting an older date outside the default 7-day window -> 403 DATE_OUT_OF_WINDOW
     const olderDateRes = await apiJson<ErrorResponseBody>(
       server.baseUrl,
       "GET",
@@ -3763,8 +3777,15 @@ describe("GET /api/transactions bills list and summary API", () => {
       recCookie,
     );
     expect(olderDateRes.status).toBe(403);
-    expect(olderDateRes.body.error.code).toBe("FORBIDDEN");
+    expect(olderDateRes.body).toEqual({
+      error: {
+        code: "DATE_OUT_OF_WINDOW",
+        message: "Date is outside the allowed history window",
+      },
+    });
+    expect("details" in olderDateRes.body.error).toBe(false);
 
+    // Receptionist requesting a date range or includeVoided=true -> 403 MANAGER_ONLY_OPTION
     const rangeTodayRes = await apiJson<ErrorResponseBody>(
       server.baseUrl,
       "GET",
@@ -3772,7 +3793,13 @@ describe("GET /api/transactions bills list and summary API", () => {
       recCookie,
     );
     expect(rangeTodayRes.status).toBe(403);
-    expect(rangeTodayRes.body.error.code).toBe("FORBIDDEN");
+    expect(rangeTodayRes.body).toEqual({
+      error: {
+        code: "MANAGER_ONLY_OPTION",
+        message: "This option is available to managers only",
+      },
+    });
+    expect("details" in rangeTodayRes.body.error).toBe(false);
 
     const includeVoidedRes = await apiJson<ErrorResponseBody>(
       server.baseUrl,
@@ -3781,7 +3808,13 @@ describe("GET /api/transactions bills list and summary API", () => {
       recCookie,
     );
     expect(includeVoidedRes.status).toBe(403);
-    expect(includeVoidedRes.body.error.code).toBe("FORBIDDEN");
+    expect(includeVoidedRes.body).toEqual({
+      error: {
+        code: "MANAGER_ONLY_OPTION",
+        message: "This option is available to managers only",
+      },
+    });
+    expect("details" in includeVoidedRes.body.error).toBe(false);
 
     // Denials wrote 0 audit rows and did not slide session idle expiry
     expect(db.prepare("SELECT COUNT(*) AS c FROM audit_log").get()).toEqual({
@@ -3792,6 +3825,8 @@ describe("GET /api/transactions bills list and summary API", () => {
       .get(seed.recB1Id) as { last_activity_at: string; idle_expires_at: string };
     expect(afterSession).toEqual(beforeSession);
     expect(requestLogs.some((l) => l.includes("code=FORBIDDEN"))).toBe(true);
+    expect(requestLogs.some((l) => l.includes("code=DATE_OUT_OF_WINDOW"))).toBe(true);
+    expect(requestLogs.some((l) => l.includes("code=MANAGER_ONLY_OPTION"))).toBe(true);
 
     // Manager on nonexistent branch -> 404
     const missingBranchRes = await apiJson<ErrorResponseBody>(
@@ -4684,9 +4719,9 @@ describe("GET /api/transactions bills list and summary API", () => {
       recCookie,
     );
     expect(recTooOld.status).toBe(403);
-    expect(recTooOld.body.error.code).toBe("FORBIDDEN");
+    expect(recTooOld.body.error.code).toBe("DATE_OUT_OF_WINDOW");
 
-    // Receptionist using fromDate/toDate inside window OR includeVoided=true on earlier allowed date -> 403
+    // Receptionist using fromDate/toDate inside window OR includeVoided=true on earlier allowed date -> 403 MANAGER_ONLY_OPTION
     const recRangeInWindow = await apiJson<ErrorResponseBody>(
       server.baseUrl,
       "GET",
@@ -4694,7 +4729,7 @@ describe("GET /api/transactions bills list and summary API", () => {
       recCookie,
     );
     expect(recRangeInWindow.status).toBe(403);
-    expect(recRangeInWindow.body.error.code).toBe("FORBIDDEN");
+    expect(recRangeInWindow.body.error.code).toBe("MANAGER_ONLY_OPTION");
 
     const recEarlierVoided = await apiJson<ErrorResponseBody>(
       server.baseUrl,
@@ -4703,7 +4738,7 @@ describe("GET /api/transactions bills list and summary API", () => {
       recCookie,
     );
     expect(recEarlierVoided.status).toBe(403);
-    expect(recEarlierVoided.body.error.code).toBe("FORBIDDEN");
+    expect(recEarlierVoided.body.error.code).toBe("MANAGER_ONLY_OPTION");
     expect(db.prepare("SELECT COUNT(*) AS c FROM audit_log").get()).toEqual({
       c: beforeAudit,
     });
@@ -4802,7 +4837,7 @@ describe("GET /api/transactions bills list and summary API", () => {
       customRecCookie,
     );
     expect(customRecTwoDaysAgo.status).toBe(403);
-    expect(customRecTwoDaysAgo.body.error.code).toBe("FORBIDDEN");
+    expect(customRecTwoDaysAgo.body.error.code).toBe("DATE_OUT_OF_WINDOW");
 
     // Manager is unaffected by receptionistHistoryDays=1 (queries old date and 31-day past range)
     const customMgrOld = await apiJson<ListTransactionsResponse>(
@@ -4899,7 +4934,7 @@ describe("GET /api/transactions bills list and summary API", () => {
     });
     expect(afterMidnightRecDefault.body.summary.totalAmount).toBe(350);
 
-    // 2026-11-26 now falls out of receptionist's 7-day window (403), while 2026-11-27 is allowed (200)
+    // 2026-11-26 now falls out of receptionist's 7-day window (403 DATE_OUT_OF_WINDOW), while 2026-11-27 is allowed (200)
     const afterMidnightRecNov26 = await apiJson<ErrorResponseBody>(
       server.baseUrl,
       "GET",
@@ -4907,7 +4942,7 @@ describe("GET /api/transactions bills list and summary API", () => {
       recCookie,
     );
     expect(afterMidnightRecNov26.status).toBe(403);
-    expect(afterMidnightRecNov26.body.error.code).toBe("FORBIDDEN");
+    expect(afterMidnightRecNov26.body.error.code).toBe("DATE_OUT_OF_WINDOW");
 
     const afterMidnightRecNov27 = await apiJson<ListTransactionsResponse>(
       server.baseUrl,

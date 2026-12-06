@@ -65,6 +65,8 @@ export function WorkspaceShell({ children }: { children?: ReactNode }) {
   } = useBranch();
 
   const [isLoggingOut, setIsLoggingOut] = useState(false);
+  const receptionRouteMatch = useMatch({ path: "/", end: true });
+  const billingRouteMatch = useMatch("/billing");
   const usersRouteMatch = useMatch("/users");
 
   if (!user) {
@@ -112,22 +114,46 @@ export function WorkspaceShell({ children }: { children?: ReactNode }) {
           </div>
 
           <div className="flex flex-wrap items-center gap-3">
-            {isManager ? (
-              <nav aria-label={messages.app.name} className="flex items-center gap-2">
-                <Link
-                  to="/"
-                  className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-                >
-                  {messages.shell.workspaceNavLink}
-                </Link>
+            <nav
+              aria-label={messages.shell.navAriaLabel}
+              className="flex flex-wrap items-center gap-2"
+            >
+              <Link
+                to="/"
+                aria-current={receptionRouteMatch !== null ? "page" : undefined}
+                className={
+                  receptionRouteMatch !== null
+                    ? "rounded-lg border-2 border-teal-700 bg-teal-50 px-3 py-1.5 text-xs font-semibold text-teal-950 underline decoration-2 underline-offset-4"
+                    : "rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                }
+              >
+                {messages.shell.receptionNavLink}
+              </Link>
+              <Link
+                to="/billing"
+                aria-current={billingRouteMatch !== null ? "page" : undefined}
+                className={
+                  billingRouteMatch !== null
+                    ? "rounded-lg border-2 border-teal-700 bg-teal-50 px-3 py-1.5 text-xs font-semibold text-teal-950 underline decoration-2 underline-offset-4"
+                    : "rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                }
+              >
+                {messages.shell.billingNavLink}
+              </Link>
+              {isManager ? (
                 <Link
                   to="/users"
-                  className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  aria-current={usersRouteMatch !== null ? "page" : undefined}
+                  className={
+                    usersRouteMatch !== null
+                      ? "rounded-lg border-2 border-teal-700 bg-teal-50 px-3 py-1.5 text-xs font-semibold text-teal-950 underline decoration-2 underline-offset-4"
+                      : "rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  }
                 >
                   {messages.shell.usersNavLink}
                 </Link>
-              </nav>
-            ) : null}
+              ) : null}
+            </nav>
 
             <div className="flex items-center gap-2 text-sm text-slate-700">
               <span className="text-xs text-slate-500">

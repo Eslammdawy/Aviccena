@@ -8,6 +8,9 @@ export type AuthDenialErrorCode =
   | "UNAUTHENTICATED"
   | "PASSWORD_CHANGE_REQUIRED"
   | "FORBIDDEN"
+  | "DATE_OUT_OF_WINDOW"
+  | "MANAGER_ONLY_OPTION"
+  | "STATUS_CHANGE_MANAGER_ONLY"
   | "NOT_FOUND";
 
 export interface AppErrorOptions {

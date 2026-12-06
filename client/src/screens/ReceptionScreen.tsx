@@ -864,6 +864,7 @@ export function ReceptionScreen() {
         const isExpectedConflictOrAuthError =
           err.code === "INVALID_STATUS_TRANSITION" ||
           err.code === "RESERVATION_HAS_PAYMENT" ||
+          err.code === "STATUS_CHANGE_MANAGER_ONLY" ||
           err.code === "FORBIDDEN" ||
           err.code === "NOT_FOUND";
 
@@ -877,7 +878,10 @@ export function ReceptionScreen() {
             tone: "error",
             text: mapApiErrorToMessage(err),
           });
-          if (err.code === "FORBIDDEN") {
+          if (
+            err.code === "FORBIDDEN" ||
+            err.code === "STATUS_CHANGE_MANAGER_ONLY"
+          ) {
             void checkSessionNow();
           }
           setScheduleReloadNonce((n) => n + 1);

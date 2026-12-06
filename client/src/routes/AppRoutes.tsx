@@ -3,6 +3,7 @@ import { Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { AuthProvider, useAuth } from "../auth/AuthContext";
 import { BranchProvider } from "../branch/BranchContext";
 import { messages } from "../i18n/messages";
+import { BillingScreen } from "../screens/BillingScreen";
 import { ChangePasswordScreen } from "../screens/ChangePasswordScreen";
 import { LoginScreen } from "../screens/LoginScreen";
 import { ReceptionScreen } from "../screens/ReceptionScreen";
@@ -165,6 +166,7 @@ export function AppRoutes({ workspaceHome }: AppRoutesProps) {
       <Route path="/change-password" element={<ChangePasswordRoute />} />
       <Route path="/" element={<ProtectedWorkspaceRoute />}>
         <Route index element={workspaceHome ?? <ReceptionScreen />} />
+        <Route path="billing" element={<BillingScreen />} />
         <Route
           path="users"
           element={

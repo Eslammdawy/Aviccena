@@ -508,8 +508,8 @@ export function createReservationsRouter(deps: ReservationsRouterDeps): Router {
               if (actorRow.role !== "manager") {
                 throw createAuthDenialError(
                   403,
-                  "FORBIDDEN",
-                  "Only a manager can make this status change",
+                  "STATUS_CHANGE_MANAGER_ONLY",
+                  AUTH_DENIAL_MESSAGES.STATUS_CHANGE_MANAGER_ONLY,
                 );
               }
             } else {

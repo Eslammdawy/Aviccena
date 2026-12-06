@@ -1107,7 +1107,7 @@ describe("ReceptionScreen inside WorkspaceShell", () => {
         });
         return jsonResponse(403, {
           error: {
-            code: "FORBIDDEN",
+            code: "STATUS_CHANGE_MANAGER_ONLY",
             message: "Only a manager can make this status change",
           },
         });
@@ -1265,7 +1265,7 @@ describe("ReceptionScreen inside WorkspaceShell", () => {
       screen.getByText(messages.errors.INVALID_STATUS_TRANSITION),
     ).toBeInTheDocument();
 
-    // 403 FORBIDDEN after manager demotion -> closes dialog, refreshes session/schedule, hides manager buttons
+    // 403 STATUS_CHANGE_MANAGER_ONLY after manager demotion -> closes dialog, refreshes session/schedule, hides manager buttons
     await user.click(
       screen.getByRole("button", {
         name: messages.reception.ariaActions.reopenAt("12:00"),
@@ -1281,7 +1281,9 @@ describe("ReceptionScreen inside WorkspaceShell", () => {
     await waitFor(() => {
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     });
-    expect(screen.getByText(messages.errors.FORBIDDEN)).toBeInTheDocument();
+    expect(
+      screen.getByText(messages.errors.STATUS_CHANGE_MANAGER_ONLY),
+    ).toBeInTheDocument();
     await waitFor(() => {
       expect(
         screen.queryByRole("button", {

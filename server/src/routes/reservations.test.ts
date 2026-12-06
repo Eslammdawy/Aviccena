@@ -1467,7 +1467,7 @@ describe("Reservation routes (/api/reservations)", () => {
         .c,
     ).toBe(auditCountBeforeNoop);
 
-    // Receptionist attempting each manager-only correction -> 403 FORBIDDEN (no DB/audit changes)
+    // Receptionist attempting each manager-only correction -> 403 STATUS_CHANGE_MANAGER_ONLY (no DB/audit changes)
     const recCorrections: Array<{ id: number; to: string }> = [
       { id: resA.id, to: "no_show" },
       { id: resA.id, to: "booked" },
@@ -1483,8 +1483,13 @@ describe("Reservation routes (/api/reservations)", () => {
         { branchId: seeded.branch1Id, status: attempt.to },
       );
       expect(denied.status).toBe(403);
-      expect(denied.body.error.code).toBe("FORBIDDEN");
-      expect(denied.body.error.message).toMatch(/manager/i);
+      expect(denied.body).toEqual({
+        error: {
+          code: "STATUS_CHANGE_MANAGER_ONLY",
+          message: "Only a manager can make this status change",
+        },
+      });
+      expect("details" in denied.body.error).toBe(false);
     }
     expect(
       (db.prepare("SELECT COUNT(*) AS c FROM audit_log").get() as { c: number })
@@ -1610,7 +1615,7 @@ describe("Reservation routes (/api/reservations)", () => {
     db.prepare(
       "UPDATE users SET role = 'receptionist', updated_at = ? WHERE id = ?",
     ).run("2026-12-03T13:55:00+02:00", seeded.recB1Id);
-    const demotedDenied = await apiJson<{ error: { code: string } }>(
+    const demotedDenied = await apiJson<{ error: { code: string; message: string } }>(
       baseUrl,
       "PATCH",
       `/api/reservations/${resA.id}`,
@@ -1618,7 +1623,52 @@ describe("Reservation routes (/api/reservations)", () => {
       { branchId: seeded.branch1Id, status: "booked" },
     );
     expect(demotedDenied.status).toBe(403);
-    expect(demotedDenied.body.error.code).toBe("FORBIDDEN");
+    expect(demotedDenied.body).toEqual({
+      error: {
+        code: "STATUS_CHANGE_MANAGER_ONLY",
+        message: "Only a manager can make this status change",
+      },
+    });
+    expect("details" in demotedDenied.body.error).toBe(false);
+
+    // Branch access is checked BEFORE STATUS_CHANGE_MANAGER_ONLY:
+    // completing resB2 (in branch2) as manager, then attempting a manager-only correction
+    // on resB2 as recB1 returns 403 FORBIDDEN (body branch2Id) and 404 NOT_FOUND (body branch1Id),
+    // never STATUS_CHANGE_MANAGER_ONLY
+    const resB2Completed = await apiJson<{ reservation: ReservationDto }>(
+      baseUrl,
+      "PATCH",
+      `/api/reservations/${resB2.body.reservation.id}`,
+      mgrCookie,
+      { branchId: seeded.branch2Id, status: "completed" },
+    );
+    expect(resB2Completed.status).toBe(200);
+
+    const unauthorizedBranchCorrection = await apiJson<{
+      error: { code: string; message: string };
+    }>(
+      baseUrl,
+      "PATCH",
+      `/api/reservations/${resB2.body.reservation.id}`,
+      recCookie,
+      { branchId: seeded.branch2Id, status: "booked" },
+    );
+    expect(unauthorizedBranchCorrection.status).toBe(403);
+    expect(unauthorizedBranchCorrection.body).toEqual({
+      error: { code: "FORBIDDEN", message: "Access denied" },
+    });
+
+    const crossBranchCorrection = await apiJson<{
+      error: { code: string; message: string };
+    }>(
+      baseUrl,
+      "PATCH",
+      `/api/reservations/${resB2.body.reservation.id}`,
+      recCookie,
+      { branchId: seeded.branch1Id, status: "booked" },
+    );
+    expect(crossBranchCorrection.status).toBe(404);
+    expect(crossBranchCorrection.body.error.code).toBe("NOT_FOUND");
 
     // Verify audit_log rows for reservations contain only { branchId } or { branchId, from, to }
     const auditRows = db

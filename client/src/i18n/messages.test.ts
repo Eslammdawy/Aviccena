@@ -55,6 +55,30 @@ describe("client API error messages", () => {
         isNetworkError: false,
       }),
     ).toBe(messages.errors.DOCTOR_INACTIVE);
+
+    expect(
+      mapApiErrorToMessage({
+        code: "DATE_OUT_OF_WINDOW",
+        serverMessage: "Reworded date error mentioning branch 9",
+        isNetworkError: false,
+      }),
+    ).toBe(messages.errors.DATE_OUT_OF_WINDOW);
+
+    expect(
+      mapApiErrorToMessage({
+        code: "MANAGER_ONLY_OPTION",
+        serverMessage: "Reworded manager error",
+        isNetworkError: false,
+      }),
+    ).toBe(messages.errors.MANAGER_ONLY_OPTION);
+
+    expect(
+      mapApiErrorToMessage({
+        code: "STATUS_CHANGE_MANAGER_ONLY",
+        serverMessage: "Reworded status error",
+        isNetworkError: false,
+      }),
+    ).toBe(messages.errors.STATUS_CHANGE_MANAGER_ONLY);
   });
 
   it("formats RESERVATION_ALREADY_BILLED using existingTransactionCount only as a positive safe integer", () => {
