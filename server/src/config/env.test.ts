@@ -1,11 +1,13 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
   parseAllowedOrigins,
   parseMaxTransactionAmountEgp,
+  parseReceptionistHistoryDays,
   parseReservationPastGraceMinutes,
   parseServerEnv,
   parseTrustProxy,
@@ -14,6 +16,7 @@ import {
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const repoRoot = path.resolve(__dirname, "../../..");
+const serverRoot = path.resolve(__dirname, "../..");
 
 describe("server env parsing and Origin/TrustProxy validation", () => {
   it("requires non-empty, wildcard-free exact origins in production and defaults safely in development", () => {
@@ -109,6 +112,7 @@ describe("server env parsing and Origin/TrustProxy validation", () => {
     expect(prodEnv.AUTH_RATE_LIMIT_USER_MAX).toBe(25);
     expect(prodEnv.RESERVATION_PAST_GRACE_MINUTES).toBe(30);
     expect(prodEnv.MAX_TRANSACTION_AMOUNT_EGP).toBe(1_000_000);
+    expect(prodEnv.RECEPTIONIST_HISTORY_DAYS).toBe(7);
   });
 
   it("parses RESERVATION_PAST_GRACE_MINUTES as integer 0..240 and rejects invalid values", () => {
@@ -181,10 +185,11 @@ describe("server env parsing and Origin/TrustProxy validation", () => {
     expect(custom.MAX_TRANSACTION_AMOUNT_EGP).toBe(50_000);
   });
 
-  it("documents MAX_TRANSACTION_AMOUNT_EGP in .env.example and keeps tracked files free of CURRENCY_MINOR_UNITS and piastres", () => {
+  it("documents MAX_TRANSACTION_AMOUNT_EGP and RECEPTIONIST_HISTORY_DAYS in .env.example and keeps tracked files free of CURRENCY_MINOR_UNITS and piastres", () => {
     const envExamplePath = path.join(repoRoot, ".env.example");
     const envExample = fs.readFileSync(envExamplePath, "utf8");
     expect(envExample).toContain("MAX_TRANSACTION_AMOUNT_EGP=1000000");
+    expect(envExample).toContain("RECEPTIONIST_HISTORY_DAYS=7");
     expect(envExample).not.toMatch(/CURRENCY_MINOR_UNITS/i);
 
     const trackedOutput = execFileSync("git", ["ls-files"], {
@@ -216,4 +221,75 @@ describe("server env parsing and Origin/TrustProxy validation", () => {
       );
     }
   });
+
+  it("parses RECEPTIONIST_HISTORY_DAYS as integer 1..31, defaults to 7, and stops server startup on invalid values", () => {
+    expect(parseReceptionistHistoryDays(undefined)).toBe(7);
+    expect(parseReceptionistHistoryDays("1")).toBe(1);
+    expect(parseReceptionistHistoryDays(" 14 ")).toBe(14);
+    expect(parseReceptionistHistoryDays("31")).toBe(31);
+
+    const custom = parseServerEnv({
+      NODE_ENV: "development",
+      RECEPTIONIST_HISTORY_DAYS: "10",
+    });
+    expect(custom.RECEPTIONIST_HISTORY_DAYS).toBe(10);
+
+    for (const invalid of [
+      "",
+      "   ",
+      "0",
+      "-1",
+      "32",
+      "7.5",
+      "abc",
+      "1e1",
+      "secret-token-value",
+    ]) {
+      let thrownMessage = "";
+      try {
+        parseReceptionistHistoryDays(invalid);
+      } catch (err) {
+        thrownMessage = err instanceof Error ? err.message : String(err);
+      }
+      expect(thrownMessage).toBe(
+        "RECEPTIONIST_HISTORY_DAYS must be an integer between 1 and 31",
+      );
+      expect(thrownMessage).not.toContain("secret-token-value");
+
+      expect(() =>
+        parseServerEnv({
+          NODE_ENV: "development",
+          RECEPTIONIST_HISTORY_DAYS: invalid,
+        }),
+      ).toThrow(/RECEPTIONIST_HISTORY_DAYS must be an integer between 1 and 31/);
+    }
+
+    const tsxCli = path.join(repoRoot, "node_modules", "tsx", "dist", "cli.mjs");
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "avicenna-env-startup-"));
+    try {
+      const dbPath = path.join(tmpDir, "unused.sqlite");
+      const res = spawnSync(
+        process.execPath,
+        [tsxCli, path.join("src", "index.ts")],
+        {
+          cwd: serverRoot,
+          env: {
+            ...process.env,
+            NODE_ENV: "development",
+            DATABASE_PATH: dbPath,
+            RECEPTIONIST_HISTORY_DAYS: "0",
+          },
+          encoding: "utf8",
+        },
+      );
+      expect(res.status).toBe(1);
+      expect(res.stderr).toContain("Invalid server environment configuration:");
+      expect(res.stderr).toContain(
+        "RECEPTIONIST_HISTORY_DAYS must be an integer between 1 and 31",
+      );
+      expect(fs.existsSync(dbPath)).toBe(false);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  }, 15_000);
 });

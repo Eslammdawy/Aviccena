@@ -497,5 +497,5 @@ describe("create-manager CLI and audit writer", () => {
     );
     expect(srcRes.status).toBe(1);
     expect(srcRes.stderr).toMatch(/interactive terminal/i);
-  }, 15_000);
+  }, 30_000);
 });

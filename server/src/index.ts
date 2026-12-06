@@ -40,6 +40,7 @@ const app = createApp(db, {
   },
   reservationPastGraceMinutes: env.RESERVATION_PAST_GRACE_MINUTES,
   maxTransactionAmountEgp: env.MAX_TRANSACTION_AMOUNT_EGP,
+  receptionistHistoryDays: env.RECEPTIONIST_HISTORY_DAYS,
 });
 
 const server = app.listen(env.PORT, env.HOST, () => {

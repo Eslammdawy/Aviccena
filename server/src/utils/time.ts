@@ -61,6 +61,40 @@ export function formatCairoDate(date: Date = new Date()): string {
 }
 
 /**
+ * Shifts a canonical `YYYY-MM-DD` calendar date by `deltaDays` using pure UTC
+ * calendar arithmetic so DST transitions never skew day counts.
+ */
+export function shiftCairoDateByDays(
+  cairoDate: string,
+  deltaDays: number,
+): string {
+  if (!Number.isSafeInteger(deltaDays)) {
+    throw new Error("deltaDays must be a safe integer");
+  }
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(cairoDate);
+  if (!match) {
+    throw new Error(`Invalid Cairo date: "${cairoDate}"`);
+  }
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const inputCheck = new Date(Date.UTC(year, month - 1, day));
+  if (
+    inputCheck.getUTCFullYear() !== year ||
+    inputCheck.getUTCMonth() !== month - 1 ||
+    inputCheck.getUTCDate() !== day
+  ) {
+    throw new Error(`Invalid calendar date: "${cairoDate}"`);
+  }
+
+  const shifted = new Date(Date.UTC(year, month - 1, day + deltaDays));
+  const outYear = String(shifted.getUTCFullYear()).padStart(4, "0");
+  const outMonth = String(shifted.getUTCMonth() + 1).padStart(2, "0");
+  const outDay = String(shifted.getUTCDate()).padStart(2, "0");
+  return `${outYear}-${outMonth}-${outDay}`;
+}
+
+/**
  * Formats a Date as ISO 8601 (`YYYY-MM-DDTHH:mm:ss±HH:MM`) in `Africa/Cairo`
  * using the IANA time zone offset dynamically (handles winter/summer DST).
  */

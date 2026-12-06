@@ -3515,6 +3515,7 @@ describe("GET /api/transactions bills list and summary API", () => {
 
   async function setupListFixture(options?: {
     now?: () => Date;
+    receptionistHistoryDays?: number;
     enableRequestLogging?: boolean;
     logRequest?: (line: string) => void;
   }) {
@@ -3533,6 +3534,7 @@ describe("GET /api/transactions bills list and summary API", () => {
       allowedOrigins: [ALLOWED_ORIGIN],
       passwordService: createFastPasswordService(),
       now: options?.now ?? (() => new Date("2026-12-03T10:00:00Z")),
+      receptionistHistoryDays: options?.receptionistHistoryDays,
       sessionPruneIntervalMs: 0,
       enableRequestLogging: options?.enableRequestLogging,
       logRequest: options?.logRequest,
@@ -3753,15 +3755,15 @@ describe("GET /api/transactions bills list and summary API", () => {
       expect(res.body.error.code).toBe("FORBIDDEN");
     }
 
-    // Receptionist requesting another date, range, or includeVoided=true -> 403
-    const otherDateRes = await apiJson<ErrorResponseBody>(
+    // Receptionist requesting an older date outside the default 7-day window, any range, or includeVoided=true -> 403
+    const olderDateRes = await apiJson<ErrorResponseBody>(
       server.baseUrl,
       "GET",
-      `/api/transactions?branchId=${seed.branch1Id}&date=2026-12-02`,
+      `/api/transactions?branchId=${seed.branch1Id}&date=2026-11-25`,
       recCookie,
     );
-    expect(otherDateRes.status).toBe(403);
-    expect(otherDateRes.body.error.code).toBe("FORBIDDEN");
+    expect(olderDateRes.status).toBe(403);
+    expect(olderDateRes.body.error.code).toBe("FORBIDDEN");
 
     const rangeTodayRes = await apiJson<ErrorResponseBody>(
       server.baseUrl,
@@ -3873,8 +3875,11 @@ describe("GET /api/transactions bills list and summary API", () => {
     const recCookie = await loginAs(server.baseUrl, "rec_b1", "RecPass!123");
     const mgrCookie = await loginAs(server.baseUrl, "mgr_tx", "MgrPass!123");
 
-    // 1. Empty day check for both receptionist and manager
-    for (const cookie of [recCookie, mgrCookie]) {
+    // 1. Empty day check for both receptionist and manager (verifying dateWindow per role)
+    for (const [role, cookie] of [
+      ["receptionist", recCookie] as const,
+      ["manager", mgrCookie] as const,
+    ]) {
       const emptyRes = await apiJson<ListTransactionsResponse>(
         server.baseUrl,
         "GET",
@@ -3902,6 +3907,10 @@ describe("GET /api/transactions bills list and summary API", () => {
           },
           byDoctor: [],
           appliedFilters: { doctorId: null, paymentMethod: null },
+        },
+        dateWindow: {
+          earliestDate: role === "receptionist" ? "2026-11-26" : null,
+          latestDate: "2026-12-03",
         },
       });
       expect(Object.keys(emptyRes.body.summary.byPaymentMethod)).toEqual([
@@ -4494,5 +4503,432 @@ describe("GET /api/transactions bills list and summary API", () => {
         r.detail.includes("idx_transactions_branch_date_summary"),
       ),
     ).toBe(true);
+  });
+
+  it("enforces receptionist history window (default 7 days) with full summary on earlier dates, rejects future dates (400), and validates custom settings", async () => {
+    const { db, seed, server } = await setupListFixture({
+      now: () => new Date("2026-12-03T15:00:00Z"),
+    });
+
+    // Seed bills on:
+    // - 2026-11-25 (8 days ago: outside default 7-day window -> 403 for receptionist, 200 for manager)
+    // - 2026-11-26 (7 days ago: oldest allowed date -> 200 with full summary for receptionist)
+    // - 2026-11-30 (3 days ago: inside window -> 200)
+    // - 2026-12-03 (today -> 200)
+    const nov25Bill = insertBillInDb(db, {
+      branchId: seed.branch1Id,
+      doctorId: seed.docB1ActiveId,
+      amount: 150,
+      clinicRateBp: 2000,
+      paymentMethod: "cash",
+      createdBy: seed.recB1Id,
+      nowDate: new Date("2026-11-25T10:00:00Z"),
+    });
+
+    const nov26ActiveCash = insertBillInDb(db, {
+      branchId: seed.branch1Id,
+      doctorId: seed.docB1ActiveId,
+      amount: 400,
+      patientSource: "clinic",
+      clinicRateBp: 2500, // clinic=100, doctor=300
+      paymentMethod: "cash",
+      createdBy: seed.recB1Id,
+      nowDate: new Date("2026-11-26T09:00:00Z"),
+    });
+
+    const nov26ActiveCard = insertBillInDb(db, {
+      branchId: seed.branch1Id,
+      doctorId: seed.docB1Active2Id,
+      amount: 600,
+      patientSource: "vezeeta",
+      clinicRateBp: 3000, // clinic=180
+      platformRateBp: 500, // platform=30, doctor=390
+      paymentMethod: "card",
+      createdBy: seed.recB1Id,
+      nowDate: new Date("2026-11-26T10:00:00Z"),
+    });
+
+    const nov26Voided = insertBillInDb(db, {
+      branchId: seed.branch1Id,
+      doctorId: seed.docB1ActiveId,
+      amount: 250,
+      clinicRateBp: 2000,
+      paymentMethod: "insurance",
+      createdBy: seed.recB1Id,
+      nowDate: new Date("2026-11-26T11:00:00Z"),
+      voidInfo: {
+        voidedBy: seed.managerId,
+        voidedAtDate: new Date("2026-11-26T12:00:00Z"),
+        reason: "Hidden from receptionist on earlier day",
+      },
+    });
+
+    const nov30Active = insertBillInDb(db, {
+      branchId: seed.branch1Id,
+      doctorId: seed.docB1ActiveId,
+      amount: 300,
+      clinicRateBp: 3000,
+      paymentMethod: "bank_transfer",
+      createdBy: seed.recB1Id,
+      nowDate: new Date("2026-11-30T10:00:00Z"),
+    });
+
+    const dec03Active = insertBillInDb(db, {
+      branchId: seed.branch1Id,
+      doctorId: seed.docB1ActiveId,
+      amount: 200,
+      clinicRateBp: 3000,
+      paymentMethod: "cash",
+      createdBy: seed.recB1Id,
+      nowDate: new Date("2026-12-03T10:00:00Z"),
+    });
+
+    const recCookie = await loginAs(server.baseUrl, "rec_b1", "RecPass!123");
+    const mgrCookie = await loginAs(server.baseUrl, "mgr_tx", "MgrPass!123");
+
+    // 1. Today (2026-12-03) for receptionist
+    const recToday = await apiJson<ListTransactionsResponse>(
+      server.baseUrl,
+      "GET",
+      `/api/transactions?branchId=${seed.branch1Id}&date=2026-12-03`,
+      recCookie,
+    );
+    expect(recToday.status).toBe(200);
+    expect(recToday.body.transactions.map((t) => t.id)).toEqual([dec03Active.id]);
+    expect(recToday.body.dateWindow).toEqual({
+      earliestDate: "2026-11-26",
+      latestDate: "2026-12-03",
+    });
+    assertSummaryIdentities(recToday.body.summary);
+
+    // 2. Intermediate date in window (2026-11-30) for receptionist
+    const recMid = await apiJson<ListTransactionsResponse>(
+      server.baseUrl,
+      "GET",
+      `/api/transactions?branchId=${seed.branch1Id}&date=2026-11-30`,
+      recCookie,
+    );
+    expect(recMid.status).toBe(200);
+    expect(recMid.body.transactions.map((t) => t.id)).toEqual([nov30Active.id]);
+    expect(recMid.body.summary.billCount).toBe(1);
+    expect(recMid.body.summary.totalAmount).toBe(300);
+    assertSummaryIdentities(recMid.body.summary);
+
+    // 3. Oldest allowed date (2026-11-26) for receptionist: full summary, voided excluded from rows, no voidReason
+    const recOldest = await apiJson<ListTransactionsResponse>(
+      server.baseUrl,
+      "GET",
+      `/api/transactions?branchId=${seed.branch1Id}&date=2026-11-26`,
+      recCookie,
+    );
+    expect(recOldest.status).toBe(200);
+    expect(recOldest.body.dateWindow).toEqual({
+      earliestDate: "2026-11-26",
+      latestDate: "2026-12-03",
+    });
+    expect(recOldest.body.transactions.map((t) => t.id)).toEqual([
+      nov26ActiveCard.id,
+      nov26ActiveCash.id,
+    ]);
+    for (const item of recOldest.body.transactions) {
+      expect("voidReason" in item).toBe(false);
+    }
+    expect(JSON.stringify(recOldest.body)).not.toContain(
+      "Hidden from receptionist on earlier day",
+    );
+    expect(JSON.stringify(recOldest.body)).not.toContain(nov26Voided.reference);
+    assertSummaryIdentities(recOldest.body.summary);
+    expect(recOldest.body.summary).toEqual({
+      billCount: 2,
+      totalAmount: 1000,
+      clinicAmount: 280,
+      platformAmount: 30,
+      doctorAmount: 690,
+      voidedCount: 1,
+      voidedAmount: 250,
+      byPaymentMethod: {
+        cash: { billCount: 1, totalAmount: 400, clinicAmount: 100, platformAmount: 0, doctorAmount: 300 },
+        card: { billCount: 1, totalAmount: 600, clinicAmount: 180, platformAmount: 30, doctorAmount: 390 },
+        insurance: { billCount: 0, totalAmount: 0, clinicAmount: 0, platformAmount: 0, doctorAmount: 0 },
+        bank_transfer: { billCount: 0, totalAmount: 0, clinicAmount: 0, platformAmount: 0, doctorAmount: 0 },
+      },
+      byDoctor: [
+        {
+          doctorId: seed.docB1ActiveId,
+          doctorName: "Dr. Ahmed Ali",
+          billCount: 1,
+          totalAmount: 400,
+          doctorAmount: 300,
+          doctorAmountByMethod: { cash: 300, card: 0, insurance: 0, bank_transfer: 0 },
+        },
+        {
+          doctorId: seed.docB1Active2Id,
+          doctorName: "Dr. Mona Adel",
+          billCount: 1,
+          totalAmount: 600,
+          doctorAmount: 390,
+          doctorAmountByMethod: { cash: 0, card: 390, insurance: 0, bank_transfer: 0 },
+        },
+      ],
+      appliedFilters: { doctorId: null, paymentMethod: null },
+    });
+
+    // 4. Day before oldest allowed date (2026-11-25) -> 403 for receptionist, 200 for manager
+    const beforeAudit = (
+      db.prepare("SELECT COUNT(*) AS c FROM audit_log").get() as { c: number }
+    ).c;
+    const recTooOld = await apiJson<ErrorResponseBody>(
+      server.baseUrl,
+      "GET",
+      `/api/transactions?branchId=${seed.branch1Id}&date=2026-11-25`,
+      recCookie,
+    );
+    expect(recTooOld.status).toBe(403);
+    expect(recTooOld.body.error.code).toBe("FORBIDDEN");
+
+    // Receptionist using fromDate/toDate inside window OR includeVoided=true on earlier allowed date -> 403
+    const recRangeInWindow = await apiJson<ErrorResponseBody>(
+      server.baseUrl,
+      "GET",
+      `/api/transactions?branchId=${seed.branch1Id}&fromDate=2026-12-01&toDate=2026-12-03`,
+      recCookie,
+    );
+    expect(recRangeInWindow.status).toBe(403);
+    expect(recRangeInWindow.body.error.code).toBe("FORBIDDEN");
+
+    const recEarlierVoided = await apiJson<ErrorResponseBody>(
+      server.baseUrl,
+      "GET",
+      `/api/transactions?branchId=${seed.branch1Id}&date=2026-11-26&includeVoided=true`,
+      recCookie,
+    );
+    expect(recEarlierVoided.status).toBe(403);
+    expect(recEarlierVoided.body.error.code).toBe("FORBIDDEN");
+    expect(db.prepare("SELECT COUNT(*) AS c FROM audit_log").get()).toEqual({
+      c: beforeAudit,
+    });
+
+    // Manager on 2026-11-25 -> 200 and dateWindow.earliestDate is null
+    const mgrTooOldForRec = await apiJson<ListTransactionsResponse>(
+      server.baseUrl,
+      "GET",
+      `/api/transactions?branchId=${seed.branch1Id}&date=2026-11-25`,
+      mgrCookie,
+    );
+    expect(mgrTooOldForRec.status).toBe(200);
+    expect(mgrTooOldForRec.body.transactions.map((t) => t.id)).toEqual([
+      nov25Bill.id,
+    ]);
+    expect(mgrTooOldForRec.body.dateWindow).toEqual({
+      earliestDate: null,
+      latestDate: "2026-12-03",
+    });
+
+    // 5. Future date returns 400 VALIDATION_ERROR for BOTH roles (and future ranges for manager)
+    for (const cookie of [recCookie, mgrCookie]) {
+      const futureRes = await apiJson<ErrorResponseBody>(
+        server.baseUrl,
+        "GET",
+        `/api/transactions?branchId=${seed.branch1Id}&date=2026-12-04`,
+        cookie,
+      );
+      expect(futureRes.status).toBe(400);
+      expect(futureRes.body.error.code).toBe("VALIDATION_ERROR");
+    }
+
+    for (const futureRange of [
+      "fromDate=2026-12-01&toDate=2026-12-04",
+      "fromDate=2026-12-04&toDate=2026-12-05",
+    ]) {
+      const res = await apiJson<ErrorResponseBody>(
+        server.baseUrl,
+        "GET",
+        `/api/transactions?branchId=${seed.branch1Id}&${futureRange}`,
+        mgrCookie,
+      );
+      expect(res.status).toBe(400);
+      expect(res.body.error.code).toBe("VALIDATION_ERROR");
+    }
+
+    // 6. Custom receptionistHistoryDays (e.g. 1 and 31) and manager unaffected
+    for (const badDays of [0, -1, 32, 2.5, Number.NaN]) {
+      expect(() =>
+        createApp(db, {
+          nodeEnv: "test",
+          allowedOrigins: [ALLOWED_ORIGIN],
+          receptionistHistoryDays: badDays,
+          sessionPruneIntervalMs: 0,
+        }),
+      ).toThrow(/receptionistHistoryDays must be an integer between 1 and 31/);
+      expect(() =>
+        createTransactionsRouter({
+          db,
+          receptionistHistoryDays: badDays,
+        }),
+      ).toThrow(/receptionistHistoryDays must be an integer between 1 and 31/);
+    }
+
+    const customFixture = await setupListFixture({
+      now: () => new Date("2026-12-03T15:00:00Z"),
+      receptionistHistoryDays: 1,
+    });
+    const customRecCookie = await loginAs(
+      customFixture.server.baseUrl,
+      "rec_b1",
+      "RecPass!123",
+    );
+    const customMgrCookie = await loginAs(
+      customFixture.server.baseUrl,
+      "mgr_tx",
+      "MgrPass!123",
+    );
+
+    const customRecYesterday = await apiJson<ListTransactionsResponse>(
+      customFixture.server.baseUrl,
+      "GET",
+      `/api/transactions?branchId=${customFixture.seed.branch1Id}&date=2026-12-02`,
+      customRecCookie,
+    );
+    expect(customRecYesterday.status).toBe(200);
+    expect(customRecYesterday.body.dateWindow).toEqual({
+      earliestDate: "2026-12-02",
+      latestDate: "2026-12-03",
+    });
+
+    const customRecTwoDaysAgo = await apiJson<ErrorResponseBody>(
+      customFixture.server.baseUrl,
+      "GET",
+      `/api/transactions?branchId=${customFixture.seed.branch1Id}&date=2026-12-01`,
+      customRecCookie,
+    );
+    expect(customRecTwoDaysAgo.status).toBe(403);
+    expect(customRecTwoDaysAgo.body.error.code).toBe("FORBIDDEN");
+
+    // Manager is unaffected by receptionistHistoryDays=1 (queries old date and 31-day past range)
+    const customMgrOld = await apiJson<ListTransactionsResponse>(
+      customFixture.server.baseUrl,
+      "GET",
+      `/api/transactions?branchId=${customFixture.seed.branch1Id}&date=2025-05-10`,
+      customMgrCookie,
+    );
+    expect(customMgrOld.status).toBe(200);
+    expect(customMgrOld.body.dateWindow).toEqual({
+      earliestDate: null,
+      latestDate: "2026-12-03",
+    });
+
+    const customMgrRange = await apiJson<ListTransactionsResponse>(
+      customFixture.server.baseUrl,
+      "GET",
+      `/api/transactions?branchId=${customFixture.seed.branch1Id}&fromDate=2026-01-01&toDate=2026-01-31`,
+      customMgrCookie,
+    );
+    expect(customMgrRange.status).toBe(200);
+    expect(customMgrRange.body.dateWindow).toEqual({
+      earliestDate: null,
+      latestDate: "2026-12-03",
+    });
+  });
+
+  it("shifts dateWindow, future-date cutoff, and receptionist history boundary strictly at Africa/Cairo midnight", async () => {
+    let currentNow = new Date("2026-12-03T21:59:59Z"); // 2026-12-03T23:59:59+02:00 Cairo
+    const { db, seed, server } = await setupListFixture({
+      now: () => currentNow,
+    });
+
+    insertBillInDb(db, {
+      branchId: seed.branch1Id,
+      doctorId: seed.docB1ActiveId,
+      amount: 250,
+      clinicRateBp: 2000,
+      paymentMethod: "cash",
+      createdBy: seed.recB1Id,
+      nowDate: new Date("2026-11-26T10:00:00Z"),
+    });
+    insertBillInDb(db, {
+      branchId: seed.branch1Id,
+      doctorId: seed.docB1ActiveId,
+      amount: 350,
+      clinicRateBp: 2000,
+      paymentMethod: "card",
+      createdBy: seed.recB1Id,
+      nowDate: new Date("2026-12-03T22:00:00Z"), // 2026-12-04T00:00:00+02:00 Cairo!
+    });
+
+    const recCookie = await loginAs(server.baseUrl, "rec_b1", "RecPass!123");
+    const mgrCookie = await loginAs(server.baseUrl, "mgr_tx", "MgrPass!123");
+
+    // 1 second before Cairo midnight: latestDate is 2026-12-03, earliestDate is 2026-11-26
+    const beforeMidnightRecNov26 = await apiJson<ListTransactionsResponse>(
+      server.baseUrl,
+      "GET",
+      `/api/transactions?branchId=${seed.branch1Id}&date=2026-11-26`,
+      recCookie,
+    );
+    expect(beforeMidnightRecNov26.status).toBe(200);
+    expect(beforeMidnightRecNov26.body.summary.totalAmount).toBe(250);
+    expect(beforeMidnightRecNov26.body.dateWindow).toEqual({
+      earliestDate: "2026-11-26",
+      latestDate: "2026-12-03",
+    });
+
+    for (const cookie of [recCookie, mgrCookie]) {
+      const dec04TooEarly = await apiJson<ErrorResponseBody>(
+        server.baseUrl,
+        "GET",
+        `/api/transactions?branchId=${seed.branch1Id}&date=2026-12-04`,
+        cookie,
+      );
+      expect(dec04TooEarly.status).toBe(400);
+      expect(dec04TooEarly.body.error.code).toBe("VALIDATION_ERROR");
+    }
+
+    // Advance 1 second to 2026-12-03T22:00:00Z (2026-12-04T00:00:00+02:00 in Cairo, still Dec 3 UTC)
+    currentNow = new Date("2026-12-03T22:00:00Z");
+
+    const afterMidnightRecDefault = await apiJson<ListTransactionsResponse>(
+      server.baseUrl,
+      "GET",
+      `/api/transactions?branchId=${seed.branch1Id}`,
+      recCookie,
+    );
+    expect(afterMidnightRecDefault.status).toBe(200);
+    expect(afterMidnightRecDefault.body.dateWindow).toEqual({
+      earliestDate: "2026-11-27",
+      latestDate: "2026-12-04",
+    });
+    expect(afterMidnightRecDefault.body.summary.totalAmount).toBe(350);
+
+    // 2026-11-26 now falls out of receptionist's 7-day window (403), while 2026-11-27 is allowed (200)
+    const afterMidnightRecNov26 = await apiJson<ErrorResponseBody>(
+      server.baseUrl,
+      "GET",
+      `/api/transactions?branchId=${seed.branch1Id}&date=2026-11-26`,
+      recCookie,
+    );
+    expect(afterMidnightRecNov26.status).toBe(403);
+    expect(afterMidnightRecNov26.body.error.code).toBe("FORBIDDEN");
+
+    const afterMidnightRecNov27 = await apiJson<ListTransactionsResponse>(
+      server.baseUrl,
+      "GET",
+      `/api/transactions?branchId=${seed.branch1Id}&date=2026-11-27`,
+      recCookie,
+    );
+    expect(afterMidnightRecNov27.status).toBe(200);
+
+    // Manager sees updated latestDate while keeping access to 2026-11-26
+    const afterMidnightMgrNov26 = await apiJson<ListTransactionsResponse>(
+      server.baseUrl,
+      "GET",
+      `/api/transactions?branchId=${seed.branch1Id}&date=2026-11-26`,
+      mgrCookie,
+    );
+    expect(afterMidnightMgrNov26.status).toBe(200);
+    expect(afterMidnightMgrNov26.body.summary.totalAmount).toBe(250);
+    expect(afterMidnightMgrNov26.body.dateWindow).toEqual({
+      earliestDate: null,
+      latestDate: "2026-12-04",
+    });
   });
 });

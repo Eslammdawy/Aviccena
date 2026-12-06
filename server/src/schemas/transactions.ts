@@ -563,10 +563,16 @@ export interface TransactionsSummaryDto {
   readonly appliedFilters: TransactionsSummaryAppliedFiltersDto;
 }
 
+export interface TransactionsDateWindowDto {
+  readonly earliestDate: string | null;
+  readonly latestDate: string;
+}
+
 export interface ListTransactionsResponse {
   readonly transactions: readonly TransactionListItemDto[];
   readonly nextBeforeId: number | null;
   readonly summary: TransactionsSummaryDto;
+  readonly dateWindow: TransactionsDateWindowDto;
 }
 
 export interface SerializableTransactionsSummaryRow {

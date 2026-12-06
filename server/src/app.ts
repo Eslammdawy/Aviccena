@@ -16,9 +16,12 @@ import {
 } from "./auth/sessions.js";
 import {
   DEFAULT_MAX_TRANSACTION_AMOUNT_EGP,
+  DEFAULT_RECEPTIONIST_HISTORY_DAYS,
   DEFAULT_RESERVATION_PAST_GRACE_MINUTES,
   MAX_CONFIGURABLE_TRANSACTION_AMOUNT_EGP,
+  MAX_RECEPTIONIST_HISTORY_DAYS,
   MAX_RESERVATION_PAST_GRACE_MINUTES,
+  MIN_RECEPTIONIST_HISTORY_DAYS,
   parseAllowedOrigins,
 } from "./config/env.js";
 import type { writeAuditLog } from "./db/audit.js";
@@ -58,6 +61,7 @@ export interface CreateAppOptions {
   pruneBatchSize?: number;
   reservationPastGraceMinutes?: number;
   maxTransactionAmountEgp?: number;
+  receptionistHistoryDays?: number;
   clientDistDir?: string;
   /**
    * Optional test-only hook for mounting extra `/api` routes inside the real
@@ -138,6 +142,18 @@ export function createApp(
   ) {
     throw new Error(
       `maxTransactionAmountEgp must be an integer between 1 and ${MAX_CONFIGURABLE_TRANSACTION_AMOUNT_EGP}`,
+    );
+  }
+
+  const receptionistHistoryDays =
+    options.receptionistHistoryDays ?? DEFAULT_RECEPTIONIST_HISTORY_DAYS;
+  if (
+    !Number.isSafeInteger(receptionistHistoryDays) ||
+    receptionistHistoryDays < MIN_RECEPTIONIST_HISTORY_DAYS ||
+    receptionistHistoryDays > MAX_RECEPTIONIST_HISTORY_DAYS
+  ) {
+    throw new Error(
+      `receptionistHistoryDays must be an integer between ${MIN_RECEPTIONIST_HISTORY_DAYS} and ${MAX_RECEPTIONIST_HISTORY_DAYS}`,
     );
   }
 
@@ -233,6 +249,7 @@ export function createApp(
       auditWriter: options.auditWriter,
       logWarn: options.logWarn,
       maxTransactionAmountEgp,
+      receptionistHistoryDays,
     }),
   );
   app.use(

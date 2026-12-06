@@ -107,14 +107,17 @@ describe("ReceptionScreen inside WorkspaceShell", () => {
       screen.queryByRole("link", { name: messages.shell.usersNavLink }),
     ).not.toBeInTheDocument();
 
-    const doctorCalls = calls.filter((c) => c.url.startsWith("/api/doctors"));
-    expect(doctorCalls).toHaveLength(1);
-    expect(doctorCalls[0]?.url).toBe("/api/doctors?branchId=1");
-    expect(doctorCalls[0]?.url).not.toContain("includeInactive");
+    await waitFor(() => {
+      const doctorCalls = calls.filter((c) => c.url.startsWith("/api/doctors"));
+      expect(doctorCalls).toHaveLength(1);
+      expect(doctorCalls[0]?.url).toBe("/api/doctors?branchId=1");
+      expect(doctorCalls[0]?.url).not.toContain("includeInactive");
 
-    const resCalls = calls.filter((c) => c.url.startsWith("/api/reservations"));
-    expect(resCalls).toHaveLength(1);
-    expect(resCalls[0]?.url).toBe(`/api/reservations?branchId=1&date=${today}`);
+      const resCalls = calls.filter((c) => c.url.startsWith("/api/reservations"));
+      expect(resCalls).toHaveLength(1);
+      expect(resCalls[0]?.url).toBe(`/api/reservations?branchId=1&date=${today}`);
+    });
+    expect(await screen.findByText("Mona Adel")).toBeInTheDocument();
   });
 
   it("handles manager default branch, manager with no selected branch, user with no branches, Users link, and refresh on '/'", async () => {
@@ -152,9 +155,19 @@ describe("ReceptionScreen inside WorkspaceShell", () => {
     expect(
       screen.getByRole("link", { name: messages.shell.usersNavLink }),
     ).toBeInTheDocument();
+    await waitFor(() => {
+      expect(
+        mgrCalls.some((c) => c.url === "/api/doctors?branchId=1&includeInactive=true"),
+      ).toBe(true);
+    });
     expect(
-      mgrCalls.some((c) => c.url === "/api/doctors?branchId=1&includeInactive=true"),
-    ).toBe(true);
+      await within(
+        screen.getByLabelText(messages.reception.fields.doctor),
+      ).findByRole("option", { name: /Dr\. Ahmed Hassan/ }),
+    ).toBeInTheDocument();
+    expect(
+      await screen.findByText(messages.reception.states.emptySchedule),
+    ).toBeInTheDocument();
     view1.unmount();
 
     // 2. Manager with defaultBranchId=null and >1 branches sees prompt and makes ZERO doctor/reservation requests
@@ -198,11 +211,21 @@ describe("ReceptionScreen inside WorkspaceShell", () => {
     expect(
       await screen.findByRole("heading", { name: messages.reception.pageTitle }),
     ).toBeInTheDocument();
+    await waitFor(() => {
+      expect(
+        promptCalls.some(
+          (c) => c.url === "/api/doctors?branchId=2&includeInactive=true",
+        ),
+      ).toBe(true);
+    });
     expect(
-      promptCalls.some(
-        (c) => c.url === "/api/doctors?branchId=2&includeInactive=true",
-      ),
-    ).toBe(true);
+      await within(
+        screen.getByLabelText(messages.reception.fields.doctor),
+      ).findByRole("option", { name: /Dr\. Ahmed Hassan/ }),
+    ).toBeInTheDocument();
+    expect(
+      await screen.findByText(messages.reception.states.emptySchedule),
+    ).toBeInTheDocument();
     view2.unmount();
 
     // 3. User with no branches sees empty branches notice and makes ZERO data requests
@@ -404,7 +427,9 @@ describe("ReceptionScreen inside WorkspaceShell", () => {
     expect(patientInput.value).toBe("Youssef Ali");
     expect(phoneInput.value).toBe("01012345678");
     expect(timeInput.value).toBe("16:45");
-    expect(document.activeElement).toBe(doctorSelect);
+    await waitFor(() => {
+      expect(document.activeElement).toBe(doctorSelect);
+    });
 
     // Select active doctor and verify RESERVATION_TOO_FAR_AHEAD attaches to date field and focuses date
     await user.selectOptions(doctorSelect, "1");
@@ -413,7 +438,9 @@ describe("ReceptionScreen inside WorkspaceShell", () => {
     expect(
       await screen.findByText(messages.errors.RESERVATION_TOO_FAR_AHEAD),
     ).toBeInTheDocument();
-    expect(document.activeElement).toBe(bookingDateInput);
+    await waitFor(() => {
+      expect(document.activeElement).toBe(bookingDateInput);
+    });
     expect(patientInput.value).toBe("Youssef Ali");
   });
 
@@ -510,7 +537,9 @@ describe("ReceptionScreen inside WorkspaceShell", () => {
     expect(patientInput.value).toBe("");
     expect(phoneInput.value).toBe("");
     expect(timeInput.value).toBe("");
-    expect(document.activeElement).toBe(doctorSelect);
+    await waitFor(() => {
+      expect(document.activeElement).toBe(doctorSelect);
+    });
 
     // Polite success banner shows reference (dir="ltr"), date, time, filter-reset note, and NO patient name/phone
     const bannerText = await screen.findByText(/Booking created for/);
@@ -547,13 +576,15 @@ describe("ReceptionScreen inside WorkspaceShell", () => {
         ) as HTMLInputElement
       ).value,
     ).toBe(nextWeek);
-    expect(
-      calls.some(
-        (c) =>
-          c.method === "GET" &&
-          c.url === `/api/reservations?branchId=1&date=${nextWeek}`,
-      ),
-    ).toBe(true);
+    await waitFor(() => {
+      expect(
+        calls.some(
+          (c) =>
+            c.method === "GET" &&
+            c.url === `/api/reservations?branchId=1&date=${nextWeek}`,
+        ),
+      ).toBe(true);
+    });
 
     // New row is highlighted with "New" label
     expect(
@@ -660,7 +691,9 @@ describe("ReceptionScreen inside WorkspaceShell", () => {
     await user.click(submitBtn);
 
     expect(await screen.findByText(messages.errors.SLOT_TAKEN)).toBeInTheDocument();
-    expect(document.activeElement).toBe(timeInput);
+    await waitFor(() => {
+      expect(document.activeElement).toBe(timeInput);
+    });
     expect(patientInput.value).toBe("New Caller");
     expect(phoneInput.value).toBe("01011112222");
     expect(timeInput.value).toBe("15:00");
@@ -781,13 +814,17 @@ describe("ReceptionScreen inside WorkspaceShell", () => {
     ) as HTMLInputElement;
     expect(nameInput).toHaveAttribute("dir", "auto");
     expect(specialtyInput).toHaveAttribute("dir", "auto");
-    expect(document.activeElement).toBe(nameInput);
+    await waitFor(() => {
+      expect(document.activeElement).toBe(nameInput);
+    });
 
     await user.keyboard("{Escape}");
     await waitFor(() => {
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     });
-    expect(document.activeElement).toBe(addDoctorBtn);
+    await waitFor(() => {
+      expect(document.activeElement).toBe(addDoctorBtn);
+    });
 
     // Reopen, test client validation, busy lock, and 409 DOCTOR_NAME_TAKEN
     await user.click(addDoctorBtn);
@@ -842,7 +879,9 @@ describe("ReceptionScreen inside WorkspaceShell", () => {
     ).toBeInTheDocument();
     expect(nameInput2.value).toBe("Dr. Existing");
     expect(specialtyInput2.value).toBe("General");
-    expect(document.activeElement).toBe(nameInput2);
+    await waitFor(() => {
+      expect(document.activeElement).toBe(nameInput2);
+    });
 
     // Fix name -> succeeds, closes dialog, reloads doctors from server, selects new doctor, moves focus to date
     await user.clear(nameInput2);
@@ -857,7 +896,9 @@ describe("ReceptionScreen inside WorkspaceShell", () => {
     await waitFor(() => {
       expect(doctorSelect.value).toBe("2");
     });
-    expect(document.activeElement).toBe(bookingDateInput);
+    await waitFor(() => {
+      expect(document.activeElement).toBe(bookingDateInput);
+    });
     expect(
       screen.getByText(messages.reception.notices.doctorAdded),
     ).toBeInTheDocument();
@@ -1143,7 +1184,9 @@ describe("ReceptionScreen inside WorkspaceShell", () => {
     const keepBtn = within(cancelDialog).getByRole("button", {
       name: messages.reception.cancelDialog.keepButton,
     });
-    expect(document.activeElement).toBe(keepBtn);
+    await waitFor(() => {
+      expect(document.activeElement).toBe(keepBtn);
+    });
 
     await user.keyboard("{Escape}");
     await waitFor(() => {

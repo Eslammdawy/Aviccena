@@ -287,8 +287,14 @@ export interface ListTransactionsParams {
   beforeId?: number;
 }
 
+export interface TransactionsDateWindow {
+  earliestDate: string | null;
+  latestDate: string;
+}
+
 export interface ListTransactionsResponse {
   transactions: TransactionListItem[];
   nextBeforeId: number | null;
   summary: TransactionsSummary;
+  dateWindow: TransactionsDateWindow;
 }

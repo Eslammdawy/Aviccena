@@ -3,7 +3,10 @@ import { Router } from "express";
 import type { UserRole } from "../auth/sessions.js";
 import {
   DEFAULT_MAX_TRANSACTION_AMOUNT_EGP,
+  DEFAULT_RECEPTIONIST_HISTORY_DAYS,
   MAX_CONFIGURABLE_TRANSACTION_AMOUNT_EGP,
+  MAX_RECEPTIONIST_HISTORY_DAYS,
+  MIN_RECEPTIONIST_HISTORY_DAYS,
 } from "../config/env.js";
 import { writeAuditLog } from "../db/audit.js";
 import {
@@ -47,6 +50,7 @@ import {
   type SerializableTransactionsSummaryRow,
   type TransactionDto,
   type TransactionListItemDto,
+  type TransactionsDateWindowDto,
   type TransactionsSummaryAppliedFiltersDto,
   type TransactionsSummaryDto,
   type VoidedTransactionDto,
@@ -56,6 +60,7 @@ import {
   formatCairoDate,
   getCairoInstant,
   parseIsoTimestampInstantMs,
+  shiftCairoDateByDays,
 } from "../utils/time.js";
 
 export type {
@@ -71,6 +76,7 @@ export type {
   ReceptionistTransactionListItemDto,
   TransactionDto,
   TransactionListItemDto,
+  TransactionsDateWindowDto,
   TransactionsSummaryAppliedFiltersDto,
   TransactionsSummaryDto,
   VoidedTransactionDto,
@@ -107,6 +113,7 @@ export interface TransactionsRouterDeps {
   auditWriter?: typeof writeAuditLog;
   logWarn?: (line: string) => void;
   maxTransactionAmountEgp?: number;
+  receptionistHistoryDays?: number;
   insertTransactionFn?: typeof insertTransaction;
   voidTransactionFn?: typeof voidTransaction;
 }
@@ -312,6 +319,19 @@ export function createTransactionsRouter(deps: TransactionsRouterDeps): Router {
     );
   }
 
+  const receptionistHistoryDays =
+    deps.receptionistHistoryDays ?? DEFAULT_RECEPTIONIST_HISTORY_DAYS;
+
+  if (
+    !Number.isSafeInteger(receptionistHistoryDays) ||
+    receptionistHistoryDays < MIN_RECEPTIONIST_HISTORY_DAYS ||
+    receptionistHistoryDays > MAX_RECEPTIONIST_HISTORY_DAYS
+  ) {
+    throw new Error(
+      `receptionistHistoryDays must be an integer between ${MIN_RECEPTIONIST_HISTORY_DAYS} and ${MAX_RECEPTIONIST_HISTORY_DAYS}`,
+    );
+  }
+
   const requestSchema = createTransactionRequestSchema(maxTransactionAmountEgp);
 
   router.use((_req, res, next) => {
@@ -347,12 +367,55 @@ export function createTransactionsRouter(deps: TransactionsRouterDeps): Router {
         const userRole = req.auth.user.role;
         const todayCairo = formatCairoDate(now());
 
+        if (query.date !== undefined && query.date > todayCairo) {
+          next(
+            new AppError(
+              400,
+              "VALIDATION_ERROR",
+              "Request validation failed",
+              {
+                formErrors: [],
+                fieldErrors: {
+                  date: ["Date cannot be in the future"],
+                },
+              },
+            ),
+          );
+          return;
+        }
+
+        if (query.toDate !== undefined && query.toDate > todayCairo) {
+          const fieldErrors: Record<string, string[]> = {
+            toDate: ["Date cannot be in the future"],
+          };
+          if (query.fromDate !== undefined && query.fromDate > todayCairo) {
+            fieldErrors.fromDate = ["Date cannot be in the future"];
+          }
+          next(
+            new AppError(
+              400,
+              "VALIDATION_ERROR",
+              "Request validation failed",
+              {
+                formErrors: [],
+                fieldErrors,
+              },
+            ),
+          );
+          return;
+        }
+
+        const earliestReceptionistDate = shiftCairoDateByDays(
+          todayCairo,
+          -receptionistHistoryDays,
+        );
+
         if (userRole === "receptionist") {
           if (
             query.fromDate !== undefined ||
             query.toDate !== undefined ||
-            (query.date !== undefined && query.date !== todayCairo) ||
-            query.includeVoided
+            query.includeVoided ||
+            (query.date !== undefined && query.date < earliestReceptionistDate)
           ) {
             next(
               createAuthDenialError(
@@ -510,10 +573,17 @@ export function createTransactionsRouter(deps: TransactionsRouterDeps): Router {
           paymentMethod: query.paymentMethod ?? null,
         });
 
+        const dateWindow: TransactionsDateWindowDto = {
+          earliestDate:
+            userRole === "receptionist" ? earliestReceptionistDate : null,
+          latestDate: todayCairo,
+        };
+
         const responseBody: ListTransactionsResponse = {
           transactions,
           nextBeforeId,
           summary,
+          dateWindow,
         };
         res.status(200).json(responseBody);
       } catch (err) {

@@ -24,6 +24,9 @@ export const DEFAULT_RESERVATION_PAST_GRACE_MINUTES = 30;
 export const MAX_RESERVATION_PAST_GRACE_MINUTES = 240;
 export const DEFAULT_MAX_TRANSACTION_AMOUNT_EGP = 1_000_000;
 export const MAX_CONFIGURABLE_TRANSACTION_AMOUNT_EGP = 1_000_000_000;
+export const DEFAULT_RECEPTIONIST_HISTORY_DAYS = 7;
+export const MIN_RECEPTIONIST_HISTORY_DAYS = 1;
+export const MAX_RECEPTIONIST_HISTORY_DAYS = 31;
 
 export function parseAllowedOrigins(
   raw: string | undefined,
@@ -174,6 +177,32 @@ export function parseMaxTransactionAmountEgp(raw: string | undefined): number {
   return amount;
 }
 
+export function parseReceptionistHistoryDays(raw: string | undefined): number {
+  if (raw === undefined) {
+    return DEFAULT_RECEPTIONIST_HISTORY_DAYS;
+  }
+
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    throw new Error(
+      `RECEPTIONIST_HISTORY_DAYS must be an integer between ${MIN_RECEPTIONIST_HISTORY_DAYS} and ${MAX_RECEPTIONIST_HISTORY_DAYS}`,
+    );
+  }
+
+  const days = Number(trimmed);
+  if (
+    !Number.isSafeInteger(days) ||
+    days < MIN_RECEPTIONIST_HISTORY_DAYS ||
+    days > MAX_RECEPTIONIST_HISTORY_DAYS
+  ) {
+    throw new Error(
+      `RECEPTIONIST_HISTORY_DAYS must be an integer between ${MIN_RECEPTIONIST_HISTORY_DAYS} and ${MAX_RECEPTIONIST_HISTORY_DAYS}`,
+    );
+  }
+
+  return days;
+}
+
 const baseEnvSchema = z.object({
   NODE_ENV: z
     .enum(["development", "test", "production"])
@@ -221,6 +250,7 @@ const baseEnvSchema = z.object({
     .default(DEFAULT_AUTH_RATE_LIMIT_USER_MAX),
   RESERVATION_PAST_GRACE_MINUTES: z.string().optional(),
   MAX_TRANSACTION_AMOUNT_EGP: z.string().optional(),
+  RECEPTIONIST_HISTORY_DAYS: z.string().optional(),
 });
 
 export interface ServerEnv {
@@ -239,6 +269,7 @@ export interface ServerEnv {
   AUTH_RATE_LIMIT_USER_MAX: number;
   RESERVATION_PAST_GRACE_MINUTES: number;
   MAX_TRANSACTION_AMOUNT_EGP: number;
+  RECEPTIONIST_HISTORY_DAYS: number;
 }
 
 export function parseServerEnv(
@@ -262,6 +293,9 @@ export function parseServerEnv(
   );
   const maxTransactionAmountEgp = parseMaxTransactionAmountEgp(
     parsed.data.MAX_TRANSACTION_AMOUNT_EGP,
+  );
+  const receptionistHistoryDays = parseReceptionistHistoryDays(
+    parsed.data.RECEPTIONIST_HISTORY_DAYS,
   );
 
   if (
@@ -293,6 +327,7 @@ export function parseServerEnv(
     AUTH_RATE_LIMIT_USER_MAX: parsed.data.AUTH_RATE_LIMIT_USER_MAX,
     RESERVATION_PAST_GRACE_MINUTES: reservationPastGraceMinutes,
     MAX_TRANSACTION_AMOUNT_EGP: maxTransactionAmountEgp,
+    RECEPTIONIST_HISTORY_DAYS: receptionistHistoryDays,
   };
 }
 
