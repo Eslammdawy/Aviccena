@@ -1219,6 +1219,12 @@ describe("Doctor payouts recording and reversing (Step 4.6b)", () => {
     expect(matchAnnouncement).not.toContain("300");
     expect(matchAnnouncement).not.toContain("BR1-PAY-");
     expect(postAttempt).toBe(1);
+    expect(
+      within(dialog).getByLabelText(messages.payouts.payDialog.amountLabel),
+    ).toBeDisabled();
+    expect(
+      within(dialog).getByRole("radio", { name: "Cash" }),
+    ).toBeDisabled();
 
     // Retry sends the same idempotencyKey and succeeds on 200
     await user.click(
@@ -1774,6 +1780,10 @@ describe("Doctor payouts recording and reversing (Step 4.6b)", () => {
       )!;
       expect(reversedRow).toHaveFocus();
     });
+    const otherReverseBtn = screen.getByRole("button", {
+      name: messages.payouts.list.reverseButtonAriaLabel("BR1-PAY-2026-0011"),
+    });
+    expect(otherReverseBtn).not.toHaveFocus();
 
     // Privacy check: secretReason never reached console, storage, or URL
     for (const spy of [
@@ -2132,5 +2142,201 @@ describe("Doctor payouts recording and reversing (Step 4.6b)", () => {
         screen.getByRole("heading", { name: messages.login.title }),
       ).toBeInTheDocument();
     });
+  });
+
+  it("handles 30-second timeouts for recording and reversing, Retry returning 201, and heading focus when the paid doctor row disappears after reload", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const user = userEvent.setup({
+        advanceTimers: (ms) => vi.advanceTimersByTime(ms),
+      });
+      const today = getCairoTodayDate();
+      const b1 = makeBranch(1, "BR1", "Downtown");
+      const mgrUser = makeUser({
+        id: 1,
+        role: "manager",
+        defaultBranchId: 1,
+        branches: [b1],
+      });
+
+      let balancesList: DoctorPayoutBalance[] = [
+        makeBalance({ doctorId: 1, doctorName: "Dr. Ahmed Hassan", outstandingAmount: 500 }),
+      ];
+      let payoutsList: ManagerPayoutListItem[] = [
+        makeManagerPayout({ id: 10, reference: "BR1-PAY-2026-0010", reversed: false }),
+      ];
+      let payPostCount = 0;
+      let reversePostCount = 0;
+      const payKeys: string[] = [];
+
+      installFetchMock(async (call) => {
+        if (call.url === "/api/auth/me") {
+          return jsonResponse(200, { user: mgrUser });
+        }
+        if (call.url === "/api/branches") {
+          return jsonResponse(200, { branches: [b1], defaultBranchId: 1 });
+        }
+        if (call.url === "/api/billing/limits") {
+          return jsonResponse(200, { limits: { maxTransactionAmountEgp: 10_000 } });
+        }
+        if (call.url.startsWith("/api/payouts?") && call.method === "GET") {
+          return jsonResponse(
+            200,
+            makePayoutsResponse({ balances: balancesList, payouts: payoutsList }),
+          );
+        }
+        if (call.url === "/api/payouts" && call.method === "POST") {
+          payPostCount += 1;
+          const body = JSON.parse(call.bodyText!) as { idempotencyKey: string };
+          payKeys.push(body.idempotencyKey);
+          if (payPostCount === 1) {
+            return await new Promise<Response>((_resolve, reject) => {
+              call.signal?.addEventListener(
+                "abort",
+                () => reject(new DOMException("Aborted", "AbortError")),
+                { once: true },
+              );
+            });
+          }
+          balancesList = [];
+          return jsonResponse(201, {
+            payout: {
+              id: 77,
+              reference: "BR1-PAY-2026-0077",
+              doctorId: 1,
+              forDate: today,
+              amount: 500,
+              method: "cash",
+              createdAt: `${today}T12:00:00+02:00`,
+            },
+          });
+        }
+        if (call.url === "/api/payouts/10/reverse" && call.method === "POST") {
+          reversePostCount += 1;
+          if (reversePostCount === 1) {
+            return await new Promise<Response>((_resolve, reject) => {
+              call.signal?.addEventListener(
+                "abort",
+                () => reject(new DOMException("Aborted", "AbortError")),
+                { once: true },
+              );
+            });
+          }
+          payoutsList = [
+            makeManagerPayout({
+              id: 10,
+              reference: "BR1-PAY-2026-0010",
+              reversed: true,
+              reversedAt: `${today}T13:00:00+02:00`,
+              reversalReason: "Timeout retry test",
+            }),
+          ];
+          return jsonResponse(200, {
+            payout: {
+              id: 10,
+              reference: "BR1-PAY-2026-0010",
+              reversedAt: `${today}T13:00:00+02:00`,
+            },
+          });
+        }
+        if (call.url.startsWith("/api/transactions")) {
+          return jsonResponse(200, makeTransactionsResponse());
+        }
+        return jsonResponse(200, { status: "ok", database: "connected" });
+      });
+
+      renderPayoutsApp();
+
+      // Part A: Recording 30s timeout -> ambiguous_locked -> Retry returning 201 -> missing doctor row -> Balances heading focus
+      await user.click(
+        await screen.findByRole("button", {
+          name: messages.payouts.balances.payButtonAriaLabel("Dr. Ahmed Hassan", today),
+        }),
+      );
+      const payDialog = await screen.findByRole("dialog");
+      await user.click(within(payDialog).getByRole("radio", { name: "Cash" }));
+      await user.click(
+        within(payDialog).getByRole("button", {
+          name: messages.payouts.payDialog.payButton,
+        }),
+      );
+      await user.click(
+        within(payDialog).getByRole("button", {
+          name: messages.payouts.payDialog.confirmButton,
+        }),
+      );
+
+      await act(async () => {
+        vi.advanceTimersByTime(CREATE_PAYOUT_TIMEOUT_MS);
+      });
+
+      expect(
+        await within(payDialog).findByTestId("payout-locked-banner"),
+      ).toHaveTextContent(messages.payouts.payDialog.ambiguous.title);
+
+      await user.click(
+        within(payDialog).getByRole("button", {
+          name: messages.payouts.payDialog.retryButton,
+        }),
+      );
+
+      await waitFor(() => {
+        expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      });
+      expect(payPostCount).toBe(2);
+      expect(payKeys[1]).toBe(payKeys[0]);
+      expect(getLiveStatusText()).toBe("Payout BR1-PAY-2026-0077 recorded.");
+      await waitFor(() => {
+        expect(
+          screen.getByRole("heading", { name: messages.payouts.balances.heading }),
+        ).toHaveFocus();
+      });
+
+      // Part B: Reversing 30s timeout -> reverse-ambiguous -> Retry returning 200
+      await user.click(
+        screen.getByRole("button", {
+          name: messages.payouts.list.reverseButtonAriaLabel("BR1-PAY-2026-0010"),
+        }),
+      );
+      const reverseDialog = await screen.findByRole("dialog");
+      await user.type(
+        within(reverseDialog).getByLabelText(
+          messages.payouts.reverseDialog.reasonLabel,
+        ),
+        "Timeout retry test",
+      );
+      await user.click(
+        within(reverseDialog).getByRole("button", {
+          name: messages.payouts.reverseDialog.confirmButton,
+        }),
+      );
+
+      await act(async () => {
+        vi.advanceTimersByTime(REVERSE_PAYOUT_TIMEOUT_MS);
+      });
+
+      expect(
+        await within(reverseDialog).findByTestId("reverse-ambiguous"),
+      ).toHaveTextContent(messages.payouts.reverseDialog.ambiguousTitle);
+      expect(
+        within(reverseDialog).getByLabelText(
+          messages.payouts.reverseDialog.reasonLabel,
+        ),
+      ).toHaveValue("Timeout retry test");
+
+      await user.click(
+        within(reverseDialog).getByRole("button", {
+          name: messages.payouts.reverseDialog.retryButton,
+        }),
+      );
+
+      await waitFor(() => {
+        expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      });
+      expect(reversePostCount).toBe(2);
+      expect(getLiveStatusText()).toBe("Payout BR1-PAY-2026-0010 reversed.");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
