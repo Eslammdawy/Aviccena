@@ -148,6 +148,8 @@ export function serializePayout(row: SerializablePayoutRow): PayoutDto {
 }
 
 export interface SerializablePayoutListRow extends SerializablePayoutRow {
+  readonly doctor_name: string;
+  readonly doctor_active: number;
   readonly reversed_at: string | null;
   readonly reversal_reason: string | null;
 }
@@ -156,6 +158,8 @@ export interface ReceptionistPayoutListItemDto {
   readonly id: number;
   readonly reference: string;
   readonly doctorId: number;
+  readonly doctorName: string;
+  readonly doctorActive: boolean;
   readonly forDate: string;
   readonly amount: number;
   readonly method: PayoutMethod;
@@ -201,6 +205,8 @@ export function serializePayoutListItem(
     id: row.id,
     reference: row.reference,
     doctorId: row.doctor_id,
+    doctorName: row.doctor_name,
+    doctorActive: row.doctor_active === 1,
     forDate: row.for_date,
     amount: row.amount,
     method: row.method,

@@ -383,18 +383,22 @@ export function createPayoutsRouter(deps: PayoutsRouterDeps): Router {
           const payoutRows = deps.db
             .prepare(
               `SELECT
-                 id,
-                 reference,
-                 doctor_id,
-                 for_date,
-                 amount,
-                 method,
-                 created_at,
-                 reversed_at,
-                 reversal_reason
-               FROM doctor_payouts
-               WHERE branch_id = ? AND for_date = ?
-               ORDER BY id DESC`,
+                 dp.id,
+                 dp.reference,
+                 dp.doctor_id,
+                 d.name AS doctor_name,
+                 d.active AS doctor_active,
+                 dp.for_date,
+                 dp.amount,
+                 dp.method,
+                 dp.created_at,
+                 dp.reversed_at,
+                 dp.reversal_reason
+               FROM doctor_payouts dp
+               INNER JOIN doctors d
+                 ON d.id = dp.doctor_id AND d.branch_id = dp.branch_id
+               WHERE dp.branch_id = ? AND dp.for_date = ?
+               ORDER BY dp.id DESC`,
             )
             .all(branchId, targetDate) as SerializablePayoutListRow[];
 

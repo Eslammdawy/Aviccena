@@ -82,9 +82,19 @@ export async function voidTransactionRequest(
   return response.transaction;
 }
 
+export interface ListTransactionsRequestOptions {
+  /**
+   * When true, omits `scopedBranchId` from `apiRequest` so a `403 FORBIDDEN`
+   * on a secondary context request does not reset the selected branch (401
+   * handling still redirects to `/login`).
+   */
+  suppressBranchForbiddenReset?: boolean;
+}
+
 export async function listTransactions(
   params: ListTransactionsParams,
   signal?: AbortSignal,
+  options?: ListTransactionsRequestOptions,
 ): Promise<ListTransactionsResponse> {
   const query = new URLSearchParams();
   query.set("branchId", String(params.branchId));
@@ -121,7 +131,9 @@ export async function listTransactions(
     {
       method: "GET",
       signal,
-      scopedBranchId: params.branchId,
+      scopedBranchId: options?.suppressBranchForbiddenReset
+        ? undefined
+        : params.branchId,
     },
   );
 }

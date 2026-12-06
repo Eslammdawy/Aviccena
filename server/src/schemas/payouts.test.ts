@@ -223,11 +223,15 @@ describe("payout schemas and serializers", () => {
       "method",
       "reference",
     ]);
+    expect("doctorName" in payout).toBe(false);
+    expect("doctorActive" in payout).toBe(false);
 
     const rawListRow = {
       id: 11,
       reference: "BR1-PAY-2026-0001",
       doctor_id: 5,
+      doctor_name: "Dr. Salma",
+      doctor_active: 0,
       for_date: "2026-12-06",
       amount: 400,
       method: "bank_transfer" as const,
@@ -245,7 +249,9 @@ describe("payout schemas and serializers", () => {
     expect(Object.keys(recItem).sort()).toEqual([
       "amount",
       "createdAt",
+      "doctorActive",
       "doctorId",
+      "doctorName",
       "forDate",
       "id",
       "method",
@@ -253,6 +259,8 @@ describe("payout schemas and serializers", () => {
       "reversed",
       "reversedAt",
     ]);
+    expect(recItem.doctorName).toBe("Dr. Salma");
+    expect(recItem.doctorActive).toBe(false);
     expect("reversalReason" in recItem).toBe(false);
 
     const mgrItem = serializePayoutListItem(rawListRow, {
@@ -261,7 +269,9 @@ describe("payout schemas and serializers", () => {
     expect(Object.keys(mgrItem).sort()).toEqual([
       "amount",
       "createdAt",
+      "doctorActive",
       "doctorId",
+      "doctorName",
       "forDate",
       "id",
       "method",
@@ -270,6 +280,8 @@ describe("payout schemas and serializers", () => {
       "reversed",
       "reversedAt",
     ]);
+    expect(mgrItem.doctorName).toBe("Dr. Salma");
+    expect(mgrItem.doctorActive).toBe(false);
     expect(mgrItem.reversalReason).toBe("Entered wrong bank transfer");
 
     const reversedResp = serializeReversedPayout({
@@ -287,5 +299,7 @@ describe("payout schemas and serializers", () => {
         reversedAt: "2026-12-06T13:00:00+02:00",
       },
     });
+    expect("doctorName" in reversedResp.payout).toBe(false);
+    expect("doctorActive" in reversedResp.payout).toBe(false);
   });
 });

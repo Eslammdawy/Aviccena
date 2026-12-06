@@ -56,6 +56,26 @@ export function formatCairoTimestamp(
   return options.includeDate ? `${date} ${time}` : time;
 }
 
+/**
+ * Formats a Cairo ISO 8601 timestamp relative to `referenceDate` (`YYYY-MM-DD`):
+ * returns `HH:MM` when its Cairo calendar date matches `referenceDate`, or
+ * `YYYY-MM-DD HH:MM` when recorded/reversed on a different Cairo date.
+ * Never converts through the browser's local time zone.
+ */
+export function formatCairoTimestampForDate(
+  isoTimestamp: string,
+  referenceDate: string,
+): string {
+  const match = CAIRO_ISO_TIMESTAMP_REGEX.exec(isoTimestamp);
+  if (!match) {
+    return isoTimestamp;
+  }
+
+  const date = match[1] ?? "";
+  const time = match[2] ?? "";
+  return date === referenceDate ? time : `${date} ${time}`;
+}
+
 function parseCalendarDateUtcMs(dateStr: string): number {
   const match = ISO_DATE_REGEX.exec(dateStr);
   if (!match) {

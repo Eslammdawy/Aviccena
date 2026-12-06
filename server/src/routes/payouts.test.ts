@@ -664,7 +664,9 @@ describe("Doctor payouts API (/api/payouts)", () => {
       expect(Object.keys(item).sort()).toEqual([
         "amount",
         "createdAt",
+        "doctorActive",
         "doctorId",
+        "doctorName",
         "forDate",
         "id",
         "method",
@@ -672,6 +674,8 @@ describe("Doctor payouts API (/api/payouts)", () => {
         "reversed",
         "reversedAt",
       ]);
+      expect(item.doctorName).toBe("Dr. Ziad");
+      expect(item.doctorActive).toBe(true);
       expect("reversalReason" in item).toBe(false);
     }
     expect(getRec.rawText).not.toContain(secretPatientName);
@@ -719,7 +723,9 @@ describe("Doctor payouts API (/api/payouts)", () => {
       expect(Object.keys(item).sort()).toEqual([
         "amount",
         "createdAt",
+        "doctorActive",
         "doctorId",
+        "doctorName",
         "forDate",
         "id",
         "method",
@@ -728,6 +734,8 @@ describe("Doctor payouts API (/api/payouts)", () => {
         "reversed",
         "reversedAt",
       ]);
+      expect(item.doctorName).toBe("Dr. Ziad");
+      expect(item.doctorActive).toBe(true);
       expect(item.reversalReason).toBeNull();
     }
 
@@ -1757,5 +1765,202 @@ describe("Doctor payouts API (/api/payouts)", () => {
     );
     expect(rePay.status).toBe(201);
     expect(rePay.body.payout.reference).toBe("BR1-PAY-2026-0002");
+  });
+
+  it("includes doctorName and doctorActive in GET /api/payouts (even when absent from balances, inactive, or renamed) and isolates branches", async () => {
+    const env = setupTestEnv(new Date("2026-12-06T10:00:00.000Z"));
+    const srv = await env.start();
+    const mgrCookie = await loginAs(srv.baseUrl, "mgr", "ManagerPass123");
+    const recCookie = await loginAs(srv.baseUrl, "rec_b1", "RecPass12345");
+
+    // Seed bills in Branch 1 (for active Dr. Ziad and inactive Dr. Mona Inactive) and Branch 2 (for Dr. Other Branch)
+    const billAt = new Date("2026-12-06T09:00:00.000Z");
+    const billZiad = insertBill(env.db, {
+      branchId: env.seed.branch1Id,
+      doctorId: env.seed.docB1ActiveId,
+      createdBy: env.seed.recB1Id,
+      amount: 1000,
+      clinicRateBp: 3000, // 700 doctor
+      at: billAt,
+    });
+    insertBill(env.db, {
+      branchId: env.seed.branch1Id,
+      doctorId: env.seed.docB1InactiveId,
+      createdBy: env.seed.recB1Id,
+      amount: 500, // 400 doctor
+      at: billAt,
+    });
+    insertBill(env.db, {
+      branchId: env.seed.branch2Id,
+      doctorId: env.seed.docB2ActiveId,
+      createdBy: env.seed.managerId,
+      amount: 800, // 640 doctor
+      at: billAt,
+    });
+
+    // Record payout for Dr. Ziad, inactive Dr. Mona, and Branch 2's Dr. Other Branch
+    const payZiad = await apiJson<CreatePayoutResponse>(
+      srv.baseUrl,
+      "POST",
+      "/api/payouts",
+      recCookie,
+      {
+        branchId: env.seed.branch1Id,
+        idempotencyKey: crypto.randomUUID(),
+        doctorId: env.seed.docB1ActiveId,
+        forDate: "2026-12-06",
+        amount: 700,
+        method: "cash",
+      },
+    );
+    expect(payZiad.status).toBe(201);
+    expect("doctorName" in payZiad.body.payout).toBe(false);
+    expect("doctorActive" in payZiad.body.payout).toBe(false);
+
+    const payMona = await apiJson<CreatePayoutResponse>(
+      srv.baseUrl,
+      "POST",
+      "/api/payouts",
+      recCookie,
+      {
+        branchId: env.seed.branch1Id,
+        idempotencyKey: crypto.randomUUID(),
+        doctorId: env.seed.docB1InactiveId,
+        forDate: "2026-12-06",
+        amount: 400,
+        method: "bank_transfer",
+      },
+    );
+    expect(payMona.status).toBe(201);
+
+    const payOtherBranch = await apiJson<CreatePayoutResponse>(
+      srv.baseUrl,
+      "POST",
+      "/api/payouts",
+      mgrCookie,
+      {
+        branchId: env.seed.branch2Id,
+        idempotencyKey: crypto.randomUUID(),
+        doctorId: env.seed.docB2ActiveId,
+        forDate: "2026-12-06",
+        amount: 600,
+        method: "cash",
+      },
+    );
+    expect(payOtherBranch.status).toBe(201);
+
+    // Void Dr. Ziad's only bill and reverse Dr. Ziad's only payout -> Dr. Ziad disappears from balances, stays in payouts
+    env.setNow(new Date("2026-12-06T10:15:00.000Z"));
+    const voidZiad = await apiJson<{ transaction: { id: number } }>(
+      srv.baseUrl,
+      "POST",
+      `/api/transactions/${billZiad.id}/void`,
+      mgrCookie,
+      { branchId: env.seed.branch1Id, reason: "Voided all bills for doctor" },
+    );
+    expect(voidZiad.status).toBe(200);
+
+    const revZiad = await apiJson<ReversePayoutResponse>(
+      srv.baseUrl,
+      "POST",
+      `/api/payouts/${payZiad.body.payout.id}/reverse`,
+      mgrCookie,
+      { branchId: env.seed.branch1Id, reason: "Reversed after bill void" },
+    );
+    expect(revZiad.status).toBe(200);
+    expect("doctorName" in revZiad.body.payout).toBe(false);
+    expect("doctorActive" in revZiad.body.payout).toBe(false);
+
+    // Rename Dr. Ziad via PATCH /api/doctors/:id -> old payout should show the updated name
+    const renameRes = await apiJson<{ doctor: { id: number; name: string } }>(
+      srv.baseUrl,
+      "PATCH",
+      `/api/doctors/${env.seed.docB1ActiveId}`,
+      mgrCookie,
+      { branchId: env.seed.branch1Id, name: "Dr. Ziad Renamed" },
+    );
+    expect(renameRes.status).toBe(200);
+    expect(renameRes.body.doctor.name).toBe("Dr. Ziad Renamed");
+
+    // Verify GET /api/payouts for manager and receptionist
+    const mgrList = await apiJson<ListPayoutsResponse>(
+      srv.baseUrl,
+      "GET",
+      `/api/payouts?branchId=${env.seed.branch1Id}&date=2026-12-06`,
+      mgrCookie,
+    );
+    expect(mgrList.status).toBe(200);
+    expect(mgrList.body.balances).toEqual([
+      {
+        doctorId: env.seed.docB1InactiveId,
+        doctorName: "Dr. Mona Inactive",
+        active: false,
+        owedAmount: 400,
+        paidAmount: 400,
+        outstandingAmount: 0,
+      },
+    ]);
+    expect(mgrList.body.balances.some((b) => b.doctorId === env.seed.docB1ActiveId)).toBe(false);
+    expect(mgrList.body.payouts).toHaveLength(2);
+    expect(mgrList.rawText).not.toContain("Dr. Other Branch");
+
+    const mgrMonaPayout = mgrList.body.payouts[0] as ManagerPayoutListItemDto;
+    const mgrZiadPayout = mgrList.body.payouts[1] as ManagerPayoutListItemDto;
+    expect(Object.keys(mgrMonaPayout).sort()).toEqual([
+      "amount",
+      "createdAt",
+      "doctorActive",
+      "doctorId",
+      "doctorName",
+      "forDate",
+      "id",
+      "method",
+      "reference",
+      "reversalReason",
+      "reversed",
+      "reversedAt",
+    ]);
+    expect(mgrMonaPayout.doctorName).toBe("Dr. Mona Inactive");
+    expect(mgrMonaPayout.doctorActive).toBe(false);
+    expect(mgrMonaPayout.reversalReason).toBeNull();
+
+    expect(mgrZiadPayout.doctorName).toBe("Dr. Ziad Renamed");
+    expect(mgrZiadPayout.doctorActive).toBe(true);
+    expect(mgrZiadPayout.reversed).toBe(true);
+    expect(mgrZiadPayout.reversalReason).toBe("Reversed after bill void");
+
+    const recList = await apiJson<ListPayoutsResponse>(
+      srv.baseUrl,
+      "GET",
+      `/api/payouts?branchId=${env.seed.branch1Id}&date=2026-12-06`,
+      recCookie,
+    );
+    expect(recList.status).toBe(200);
+    expect(recList.body.payouts).toHaveLength(2);
+    expect(recList.rawText).not.toContain("Reversed after bill void");
+    expect(recList.rawText).not.toContain("Dr. Other Branch");
+
+    const recMonaPayout = recList.body.payouts[0] as ReceptionistPayoutListItemDto;
+    const recZiadPayout = recList.body.payouts[1] as ReceptionistPayoutListItemDto;
+    for (const item of [recMonaPayout, recZiadPayout]) {
+      expect(Object.keys(item).sort()).toEqual([
+        "amount",
+        "createdAt",
+        "doctorActive",
+        "doctorId",
+        "doctorName",
+        "forDate",
+        "id",
+        "method",
+        "reference",
+        "reversed",
+        "reversedAt",
+      ]);
+      expect("reversalReason" in item).toBe(false);
+    }
+    expect(recMonaPayout.doctorName).toBe("Dr. Mona Inactive");
+    expect(recMonaPayout.doctorActive).toBe(false);
+    expect(recZiadPayout.doctorName).toBe("Dr. Ziad Renamed");
+    expect(recZiadPayout.doctorActive).toBe(true);
   });
 });

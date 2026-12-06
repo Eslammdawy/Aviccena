@@ -67,6 +67,7 @@ export function WorkspaceShell({ children }: { children?: ReactNode }) {
   const [isLoggingOut, setIsLoggingOut] = useState(false);
   const receptionRouteMatch = useMatch({ path: "/", end: true });
   const billingRouteMatch = useMatch("/billing");
+  const payoutsRouteMatch = useMatch("/payouts");
   const usersRouteMatch = useMatch("/users");
 
   if (!user) {
@@ -139,6 +140,17 @@ export function WorkspaceShell({ children }: { children?: ReactNode }) {
                 }
               >
                 {messages.shell.billingNavLink}
+              </Link>
+              <Link
+                to="/payouts"
+                aria-current={payoutsRouteMatch !== null ? "page" : undefined}
+                className={
+                  payoutsRouteMatch !== null
+                    ? "rounded-lg border-2 border-teal-700 bg-teal-50 px-3 py-1.5 text-xs font-semibold text-teal-950 underline decoration-2 underline-offset-4"
+                    : "rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                }
+              >
+                {messages.shell.payoutsNavLink}
               </Link>
               {isManager ? (
                 <Link

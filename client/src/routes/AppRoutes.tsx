@@ -6,6 +6,7 @@ import { messages } from "../i18n/messages";
 import { BillingScreen } from "../screens/BillingScreen";
 import { ChangePasswordScreen } from "../screens/ChangePasswordScreen";
 import { LoginScreen } from "../screens/LoginScreen";
+import { PayoutsScreen } from "../screens/PayoutsScreen";
 import { ReceptionScreen } from "../screens/ReceptionScreen";
 import { UsersScreen } from "../screens/UsersScreen";
 import { WorkspaceShell } from "../screens/WorkspaceShell";
@@ -167,6 +168,7 @@ export function AppRoutes({ workspaceHome }: AppRoutesProps) {
       <Route path="/" element={<ProtectedWorkspaceRoute />}>
         <Route index element={workspaceHome ?? <ReceptionScreen />} />
         <Route path="billing" element={<BillingScreen />} />
+        <Route path="payouts" element={<PayoutsScreen />} />
         <Route
           path="users"
           element={

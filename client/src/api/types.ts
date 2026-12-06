@@ -345,6 +345,8 @@ export interface ReceptionistPayoutListItem {
   id: number;
   reference: string;
   doctorId: number;
+  doctorName: string;
+  doctorActive: boolean;
   forDate: string;
   amount: number;
   method: PayoutMethod;

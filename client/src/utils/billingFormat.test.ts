@@ -3,6 +3,7 @@ import {
   countInclusiveCalendarDays,
   formatBasisPointsPercent,
   formatCairoTimestamp,
+  formatCairoTimestampForDate,
   formatEgp,
 } from "./billingFormat";
 
@@ -45,6 +46,39 @@ describe("billingFormat helpers", () => {
       expect(
         formatCairoTimestamp("2026-07-15T00:09:59+03:00", { includeDate: true }),
       ).toBe("2026-07-15 00:09");
+
+      expect(getHoursSpy).not.toHaveBeenCalled();
+      expect(getTimezoneOffsetSpy).not.toHaveBeenCalled();
+    } finally {
+      getHoursSpy.mockRestore();
+      getTimezoneOffsetSpy.mockRestore();
+    }
+  });
+
+  it("formats Cairo timestamps relative to referenceDate without browser timezone conversion", () => {
+    const getHoursSpy = vi
+      .spyOn(Date.prototype, "getHours")
+      .mockReturnValue(2);
+    const getTimezoneOffsetSpy = vi
+      .spyOn(Date.prototype, "getTimezoneOffset")
+      .mockReturnValue(480); // UTC-8 (America/Los_Angeles)
+
+    try {
+      // Same Cairo date -> HH:MM only (+02:00 and +03:00)
+      expect(
+        formatCairoTimestampForDate("2026-12-06T23:45:12+02:00", "2026-12-06"),
+      ).toBe("23:45");
+      expect(
+        formatCairoTimestampForDate("2026-07-15T00:09:59+03:00", "2026-07-15"),
+      ).toBe("00:09");
+
+      // Different/later Cairo date -> YYYY-MM-DD HH:MM (+02:00 and +03:00)
+      expect(
+        formatCairoTimestampForDate("2026-12-07T01:15:00+02:00", "2026-12-06"),
+      ).toBe("2026-12-07 01:15");
+      expect(
+        formatCairoTimestampForDate("2026-07-16T09:30:00+03:00", "2026-07-15"),
+      ).toBe("2026-07-16 09:30");
 
       expect(getHoursSpy).not.toHaveBeenCalled();
       expect(getTimezoneOffsetSpy).not.toHaveBeenCalled();
