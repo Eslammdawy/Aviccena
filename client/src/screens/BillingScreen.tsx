@@ -1748,7 +1748,7 @@ export function BillingScreen() {
     if (!isManager || isVoidingRef.current || voidTarget === null) {
       return;
     }
-    if (!checkVoidReason(voidReason).ok) {
+    if (!checkVoidReason(voidReason, messages.billing.voidReasonMessages).ok) {
       return;
     }
 
@@ -1864,7 +1864,10 @@ export function BillingScreen() {
         }
 
         if (err.code === "VALIDATION_ERROR") {
-          const reasonErr = extractVoidReasonFieldError(err.details);
+          const reasonErr = extractVoidReasonFieldError(
+            err.details,
+            messages.billing.voidReasonMessages,
+          );
           setVoidIsAmbiguous(false);
           if (reasonErr !== null) {
             setVoidServerReasonError(reasonErr);

@@ -1,7 +1,7 @@
-import { messages } from "../i18n/messages";
+import type { ReasonMessages } from "../i18n/messages";
 
 /**
- * Client copy of the server's void-reason rules (`voidReasonSchema` in
+ * Client copy of the server's void/reversal-reason rules (`voidReasonSchema` in
  * `server/src/schemas/transactions.ts`). The client check is for fast feedback
  * only; the server stays the authority. Both implementations are verified
  * against `shared/void-reason-test-vectors.json`. Change that file first when
@@ -74,30 +74,34 @@ export function countVoidReasonCodePoints(raw: string): number {
   return countCodePoints(normalizeVoidReason(raw));
 }
 
-function findForbiddenCharacterMessage(raw: string): string | null {
-  const v = messages.billing.voidDialog.validation;
+function findForbiddenCharacterMessage(
+  raw: string,
+  reasonMessages: ReasonMessages,
+): string | null {
   if (hasUnpairedSurrogate(raw)) {
-    return v.invalidUnicode;
+    return reasonMessages.invalidUnicode;
   }
   if (CONTROL_CHAR_REGEX.test(raw) || LINE_SEPARATOR_REGEX.test(raw)) {
-    return v.controlChars;
+    return reasonMessages.controlChars;
   }
   if (BIDI_CONTROL_REGEX.test(raw)) {
-    return v.bidiChars;
+    return reasonMessages.bidiChars;
   }
   if (ZERO_WIDTH_REGEX.test(raw)) {
-    return v.zeroWidth;
+    return reasonMessages.zeroWidth;
   }
   return null;
 }
 
 /** Checks a raw reason against every client rule, in the server's order. */
-export function checkVoidReason(raw: string): VoidReasonCheckResult {
-  const v = messages.billing.voidDialog.validation;
+export function checkVoidReason(
+  raw: string,
+  reasonMessages: ReasonMessages,
+): VoidReasonCheckResult {
   const normalized = normalizeVoidReason(raw);
   const codePoints = countCodePoints(normalized);
 
-  const forbiddenMessage = findForbiddenCharacterMessage(raw);
+  const forbiddenMessage = findForbiddenCharacterMessage(raw, reasonMessages);
   if (forbiddenMessage !== null) {
     return {
       ok: false,
@@ -111,21 +115,37 @@ export function checkVoidReason(raw: string): VoidReasonCheckResult {
     return {
       ok: false,
       category: "too_short",
-      message: codePoints === 0 ? v.required : v.length,
+      message:
+        codePoints === 0 ? reasonMessages.required : reasonMessages.length,
       codePoints,
     };
   }
 
   if (codePoints > MAX_VOID_REASON_CODE_POINTS) {
-    return { ok: false, category: "too_long", message: v.length, codePoints };
+    return {
+      ok: false,
+      category: "too_long",
+      message: reasonMessages.length,
+      codePoints,
+    };
   }
 
   if (!HAS_ARABIC_OR_LATIN_LETTER_REGEX.test(normalized)) {
-    return { ok: false, category: "no_letter", message: v.noLetter, codePoints };
+    return {
+      ok: false,
+      category: "no_letter",
+      message: reasonMessages.noLetter,
+      codePoints,
+    };
   }
 
   if (CONSECUTIVE_DIGITS_8_PLUS_REGEX.test(normalized)) {
-    return { ok: false, category: "digit_run", message: v.digitRun, codePoints };
+    return {
+      ok: false,
+      category: "digit_run",
+      message: reasonMessages.digitRun,
+      codePoints,
+    };
   }
 
   return { ok: true, normalized, codePoints };

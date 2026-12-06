@@ -1,3 +1,4 @@
+import type { RefObject } from "react";
 import type {
   ManagerPayoutListItem,
   PayoutListItem,
@@ -14,6 +15,9 @@ export interface PayoutsListSectionProps {
   payouts: readonly PayoutListItem[];
   loadedDate: string;
   isReloading: boolean;
+  isReversing: boolean;
+  headingRef?: RefObject<HTMLHeadingElement | null>;
+  onRequestReverse?: (payout: PayoutListItem) => void;
 }
 
 function getReversalReason(payout: PayoutListItem): string | null {
@@ -28,6 +32,9 @@ export function PayoutsListSection({
   payouts,
   loadedDate,
   isReloading,
+  isReversing,
+  headingRef,
+  onRequestReverse,
 }: PayoutsListSectionProps) {
   const isManager = userRole === "manager";
 
@@ -41,7 +48,9 @@ export function PayoutsListSection({
     >
       <h3
         id="payouts-list-heading"
-        className="text-base font-semibold text-slate-900"
+        ref={headingRef}
+        tabIndex={-1}
+        className="text-base font-semibold text-slate-900 focus:outline-none"
       >
         {messages.payouts.list.heading}
       </h3>
@@ -91,7 +100,8 @@ export function PayoutsListSection({
                   <tr
                     key={payout.id}
                     data-payout-id={payout.id}
-                    className={`block rounded-lg border border-slate-200 p-3 md:table-row md:rounded-none md:border-x-0 md:border-t-0 md:p-0 ${rowBgClass}`}
+                    tabIndex={-1}
+                    className={`block rounded-lg border border-slate-200 p-3 focus:outline-none focus:ring-2 focus:ring-teal-600 md:table-row md:rounded-none md:border-x-0 md:border-t-0 md:p-0 ${rowBgClass}`}
                   >
                     <td className="flex items-center justify-between gap-2 py-0.5 md:table-cell md:px-2.5 md:py-2.5">
                       <span
@@ -188,6 +198,19 @@ export function PayoutsListSection({
                           <span className="inline-flex rounded-full border border-rose-200 bg-rose-50 px-2 py-0.5 text-xs font-medium text-rose-900">
                             {messages.payouts.list.reversedTag}
                           </span>
+                        ) : isManager && onRequestReverse ? (
+                          <button
+                            type="button"
+                            data-reverse-payout-id={payout.id}
+                            disabled={isReloading || isReversing}
+                            aria-label={messages.payouts.list.reverseButtonAriaLabel(
+                              payout.reference,
+                            )}
+                            onClick={() => onRequestReverse(payout)}
+                            className="rounded-md border border-rose-300 bg-white px-2 py-0.5 text-xs font-medium text-rose-800 hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-50"
+                          >
+                            {messages.payouts.list.reverseButton}
+                          </button>
                         ) : (
                           <span className="text-xs text-slate-400">
                             {messages.payouts.list.nonePlaceholder}

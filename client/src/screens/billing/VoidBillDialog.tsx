@@ -58,7 +58,7 @@ export function VoidBillDialog({
   const errorId = `${baseId}-error`;
 
   const t = messages.billing.voidDialog;
-  const check = checkVoidReason(reason);
+  const check = checkVoidReason(reason, messages.billing.voidReasonMessages);
   const clientError =
     !check.ok && shouldShowVoidReasonError(check, reasonTouched)
       ? check.message

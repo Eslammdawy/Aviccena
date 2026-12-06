@@ -1,15 +1,24 @@
+import type { RefObject } from "react";
 import type { DoctorPayoutBalance } from "../../api/types";
 import { messages } from "../../i18n/messages";
 import { formatEgp } from "../../utils/billingFormat";
 
 export interface PayoutsBalancesSectionProps {
   balances: readonly DoctorPayoutBalance[];
+  loadedDate: string;
   isReloading: boolean;
+  isBusyAction: boolean;
+  headingRef?: RefObject<HTMLHeadingElement | null>;
+  onRequestPay: (balance: DoctorPayoutBalance) => void;
 }
 
 export function PayoutsBalancesSection({
   balances,
+  loadedDate,
   isReloading,
+  isBusyAction,
+  headingRef,
+  onRequestPay,
 }: PayoutsBalancesSectionProps) {
   return (
     <section
@@ -21,7 +30,9 @@ export function PayoutsBalancesSection({
     >
       <h3
         id="payouts-balances-heading"
-        className="text-base font-semibold text-slate-900"
+        ref={headingRef}
+        tabIndex={-1}
+        className="text-base font-semibold text-slate-900 focus:outline-none"
       >
         {messages.payouts.balances.heading}
       </h3>
@@ -50,18 +61,29 @@ export function PayoutsBalancesSection({
                 <th scope="col" className="px-3 py-2 text-start">
                   {messages.payouts.balances.columns.outstanding}
                 </th>
+                <th scope="col" className="px-3 py-2 text-start">
+                  {messages.payouts.balances.columns.actions}
+                </th>
               </tr>
             </thead>
             <tbody className="block space-y-3 md:table-row-group md:divide-y md:divide-slate-200 md:space-y-0">
               {balances.map((balance) => {
                 const isOverpaid = balance.outstandingAmount < 0;
                 const isSettled = balance.outstandingAmount === 0;
+                const canPay = balance.outstandingAmount > 0;
+                const disabledReason = isOverpaid
+                  ? messages.payouts.balances.overpaidReason
+                  : isSettled
+                    ? messages.payouts.balances.nothingToPayReason
+                    : null;
+                const reasonId = `pay-disabled-reason-${balance.doctorId}`;
 
                 return (
                   <tr
                     key={balance.doctorId}
                     data-doctor-balance-id={balance.doctorId}
-                    className="block rounded-lg border border-slate-200 bg-white p-3 md:table-row md:rounded-none md:border-x-0 md:border-t-0 md:p-0"
+                    tabIndex={-1}
+                    className="block rounded-lg border border-slate-200 bg-white p-3 focus:outline-none focus:ring-2 focus:ring-teal-600 md:table-row md:rounded-none md:border-x-0 md:border-t-0 md:p-0"
                   >
                     <th
                       scope="row"
@@ -156,6 +178,41 @@ export function PayoutsBalancesSection({
                           {messages.payouts.balances.overpaidExplanation}
                         </p>
                       ) : null}
+                    </td>
+
+                    <td className="flex items-center justify-between gap-2 pt-2 md:table-cell md:px-3 md:py-2.5 md:align-top">
+                      <span
+                        aria-hidden="true"
+                        className="text-xs font-medium text-slate-500 md:hidden"
+                      >
+                        {messages.payouts.balances.columns.actions}
+                      </span>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          data-pay-doctor-id={balance.doctorId}
+                          disabled={!canPay || isReloading || isBusyAction}
+                          aria-label={messages.payouts.balances.payButtonAriaLabel(
+                            balance.doctorName,
+                            loadedDate,
+                          )}
+                          aria-describedby={
+                            disabledReason !== null ? reasonId : undefined
+                          }
+                          onClick={() => onRequestPay(balance)}
+                          className="rounded-md bg-teal-700 px-3 py-1 text-xs font-semibold text-white hover:bg-teal-800 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:ring-offset-1 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-500"
+                        >
+                          {messages.payouts.balances.payButton}
+                        </button>
+                        {disabledReason !== null ? (
+                          <span
+                            id={reasonId}
+                            className="text-xs text-slate-600"
+                          >
+                            {disabledReason}
+                          </span>
+                        ) : null}
+                      </div>
                     </td>
                   </tr>
                 );

@@ -55,6 +55,16 @@ export interface ApiAuthHandlers {
 
 let registeredAuthHandlers: ApiAuthHandlers = {};
 
+let serverClockOffsetMs: number | null = null;
+
+export function getServerCorrectedNowMs(): number | null {
+  return serverClockOffsetMs === null ? null : Date.now() + serverClockOffsetMs;
+}
+
+export function resetServerClockOffset(): void {
+  serverClockOffsetMs = null;
+}
+
 export function registerApiAuthHandlers(handlers: ApiAuthHandlers): () => void {
   registeredAuthHandlers = handlers;
   return () => {
@@ -169,6 +179,14 @@ export async function apiRequest<T>(
       body: serializedBody,
       signal: requestController.signal,
     });
+
+    const serverDateHeader = response.headers.get("date");
+    if (serverDateHeader !== null) {
+      const parsedServerMs = Date.parse(serverDateHeader);
+      if (Number.isFinite(parsedServerMs)) {
+        serverClockOffsetMs = parsedServerMs - Date.now();
+      }
+    }
 
     const contentType = response.headers.get("content-type") ?? "";
     const isJson = contentType.toLowerCase().includes("application/json");

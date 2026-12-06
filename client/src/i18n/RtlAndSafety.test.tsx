@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it } from "vitest";
 import { applyDocumentLocale } from "./direction";
@@ -474,6 +475,129 @@ describe("RTL readiness, mixed Arabic/English display, and static client safety 
     for (const timeEl of times) {
       expect(timeEl).toHaveAttribute("dir", "ltr");
     }
+
+    // Pay dialog renders cleanly in RTL with dir="auto" doctor and dir="ltr" amount input
+    const uiUser = userEvent.setup();
+    const payBtn = screen.getByRole("button", {
+      name: messages.payouts.balances.payButtonAriaLabel(
+        "د. سارة Ahmed",
+        "2026-12-06",
+      ),
+    });
+    await uiUser.click(payBtn);
+    const payDialog = await screen.findByRole("dialog");
+    expect(within(payDialog).getByText("د. سارة Ahmed")).toHaveAttribute(
+      "dir",
+      "auto",
+    );
+    expect(
+      within(payDialog).getByLabelText(messages.payouts.payDialog.amountLabel),
+    ).toHaveAttribute("dir", "ltr");
+    await uiUser.click(
+      within(payDialog).getByText(messages.payouts.payDialog.cancelButton),
+    );
+  });
+
+  it("renders ReversePayoutDialog cleanly in dir='rtl' with dir='auto' doctor and reason field", async () => {
+    applyDocumentLocale("ar");
+    expect(document.documentElement.dir).toBe("rtl");
+
+    const b1 = makeBranch(1, "BR1", "الفرع الرئيسي Downtown");
+    const manager = makeUser({
+      id: 1,
+      role: "manager",
+      fullName: "د. سارة Ahmed",
+      defaultBranchId: 1,
+      branches: [b1],
+    });
+
+    installFetchMock(async (call) => {
+      if (call.url === "/api/auth/me") {
+        return jsonResponse(200, { user: manager });
+      }
+      if (call.url === "/api/branches") {
+        return jsonResponse(200, { branches: [b1], defaultBranchId: 1 });
+      }
+      if (call.url.startsWith("/api/payouts")) {
+        return jsonResponse(200, {
+          balances: [],
+          payouts: [
+            {
+              id: 51,
+              reference: "BR1-PAY-2026-0051",
+              doctorId: 1,
+              doctorName: "د. سارة Ahmed",
+              doctorActive: true,
+              forDate: "2026-12-06",
+              amount: 400,
+              method: "cash",
+              createdAt: "2026-12-06T14:25:00+02:00",
+              reversed: false,
+              reversedAt: null,
+              reversalReason: null,
+            },
+          ],
+          dateWindow: {
+            earliestDate: null,
+            latestDate: "2026-12-06",
+          },
+        });
+      }
+      if (call.url.startsWith("/api/transactions")) {
+        return jsonResponse(200, {
+          transactions: [],
+          nextBeforeId: null,
+          summary: {
+            billCount: 0,
+            totalAmount: 0,
+            clinicAmount: 0,
+            platformAmount: 0,
+            doctorAmount: 0,
+            voidedCount: 0,
+            voidedAmount: 0,
+            byPaymentMethod: {
+              cash: { billCount: 0, totalAmount: 0, clinicAmount: 0, platformAmount: 0, doctorAmount: 0 },
+              card: { billCount: 0, totalAmount: 0, clinicAmount: 0, platformAmount: 0, doctorAmount: 0 },
+              insurance: { billCount: 0, totalAmount: 0, clinicAmount: 0, platformAmount: 0, doctorAmount: 0 },
+              bank_transfer: { billCount: 0, totalAmount: 0, clinicAmount: 0, platformAmount: 0, doctorAmount: 0 },
+            },
+            byDoctor: [],
+            appliedFilters: { doctorId: null, paymentMethod: null },
+          },
+          dateWindow: {
+            earliestDate: null,
+            latestDate: "2026-12-06",
+          },
+        });
+      }
+      return jsonResponse(200, { status: "ok", database: "connected" });
+    });
+
+    const uiUser = userEvent.setup();
+    render(
+      <MemoryRouter initialEntries={["/payouts"]}>
+        <AppShell />
+      </MemoryRouter>,
+    );
+
+    const reverseBtn = await screen.findByRole("button", {
+      name: messages.payouts.list.reverseButtonAriaLabel("BR1-PAY-2026-0051"),
+    });
+    await uiUser.click(reverseBtn);
+    const reverseDialog = await screen.findByRole("dialog");
+    expect(within(reverseDialog).getByText("د. سارة Ahmed")).toHaveAttribute(
+      "dir",
+      "auto",
+    );
+    expect(within(reverseDialog).getByText("BR1-PAY-2026-0051")).toHaveAttribute(
+      "dir",
+      "ltr",
+    );
+    expect(
+      within(reverseDialog).getByLabelText(
+        messages.payouts.reverseDialog.reasonLabel,
+      ),
+    ).toHaveAttribute("dir", "auto");
   });
 
   it("contains zero forbidden physical-direction Tailwind classes, test imports, or browser storage calls in production client code", () => {

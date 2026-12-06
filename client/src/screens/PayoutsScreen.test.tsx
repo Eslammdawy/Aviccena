@@ -554,7 +554,7 @@ describe("Doctor payouts screen (/payouts)", () => {
       messages.payouts.balances.caption,
     );
     const colHeaders = table.querySelectorAll("thead th[scope='col']");
-    expect(colHeaders).toHaveLength(4);
+    expect(colHeaders).toHaveLength(5);
 
     const rows = Array.from(table.querySelectorAll("tbody tr"));
     expect(rows).toHaveLength(3);
@@ -590,10 +590,19 @@ describe("Doctor payouts screen (/payouts)", () => {
 
     // Zero GET /api/doctors calls
     expect(calls.some((c) => c.url.startsWith("/api/doctors"))).toBe(false);
-    // Zero pay/reverse actions (read-only screen)
+    // Receptionist never sees Reverse buttons, while Pay buttons reflect balance states
     expect(
-      screen.queryByRole("button", { name: /pay|reverse/i }),
+      screen.queryByRole("button", { name: /reverse/i }),
     ).not.toBeInTheDocument();
+    expect(
+      within(rows[0] as HTMLElement).getByRole("button", { name: /pay/i }),
+    ).toBeEnabled();
+    expect(
+      within(rows[1] as HTMLElement).getByRole("button", { name: /pay/i }),
+    ).toBeDisabled();
+    expect(
+      within(rows[2] as HTMLElement).getByRole("button", { name: /pay/i }),
+    ).toBeDisabled();
   });
 
   it("omits the Overpaid total card when no doctor is overpaid", async () => {

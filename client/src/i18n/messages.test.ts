@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   extractVoidReasonFieldError,
   mapApiErrorToMessage,
+  mapPayoutApiErrorToMessage,
   messages,
 } from "./messages";
 
@@ -248,36 +249,135 @@ describe("client API error messages", () => {
 
     // Never use the word "owed" anywhere in billing messages
     expect(JSON.stringify(messages.billing)).not.toMatch(/\bowed\b/i);
+    // Never mention "payout" or "Reversal reason" anywhere in billing messages
+    expect(JSON.stringify(messages.billing)).not.toMatch(/\bpayout\b/i);
+    expect(JSON.stringify(messages.billing)).not.toMatch(/reversal reason/i);
   });
 
-  it("extracts mapped void-reason field errors from details.fieldErrors.reason without leaking raw server text", () => {
+  it("extracts mapped void-reason field errors from details.fieldErrors.reason without leaking raw server text and requires a ReasonMessages map", () => {
     expect(
-      extractVoidReasonFieldError({
-        fieldErrors: {
-          reason: ["Describe the reason in words, without phone numbers"],
+      extractVoidReasonFieldError(
+        {
+          fieldErrors: {
+            reason: ["Describe the reason in words, without phone numbers"],
+          },
         },
-      }),
+        messages.billing.voidReasonMessages,
+      ),
     ).toBe("Describe the reason in words, without phone numbers.");
 
     expect(
-      extractVoidReasonFieldError({
-        fieldErrors: {
-          reason: ["Unmapped server string Secret Patient 01012345678"],
+      extractVoidReasonFieldError(
+        {
+          fieldErrors: {
+            reason: ["Void reason is required"],
+          },
         },
-      }),
-    ).toBe(messages.errors.VALIDATION_ERROR);
+        messages.payouts.reversalReasonMessages,
+      ),
+    ).toBe("Reversal reason is required.");
 
     expect(
-      extractVoidReasonFieldError({
-        fieldErrors: {
-          branchId: ["Required"],
+      extractVoidReasonFieldError(
+        {
+          fieldErrors: {
+            reason: ["Unmapped server string Secret Patient 01012345678"],
+          },
         },
-      }),
+        messages.billing.voidReasonMessages,
+      ),
+    ).toBe(messages.billing.voidReasonMessages.genericFallback);
+
+    expect(
+      extractVoidReasonFieldError(
+        {
+          fieldErrors: {
+            branchId: ["Required"],
+          },
+        },
+        messages.billing.voidReasonMessages,
+      ),
     ).toBeNull();
 
-    expect(extractVoidReasonFieldError(undefined)).toBeNull();
-    expect(extractVoidReasonFieldError(null)).toBeNull();
-    expect(extractVoidReasonFieldError([])).toBeNull();
+    expect(
+      extractVoidReasonFieldError(undefined, messages.billing.voidReasonMessages),
+    ).toBeNull();
+    expect(
+      extractVoidReasonFieldError(null, messages.billing.voidReasonMessages),
+    ).toBeNull();
+    expect(
+      extractVoidReasonFieldError([], messages.billing.voidReasonMessages),
+    ).toBeNull();
+
+    // Type-level check: calling extractVoidReasonFieldError without ReasonMessages fails tsc
+    // @ts-expect-error ReasonMessages argument is required
+    void (() => extractVoidReasonFieldError({ fieldErrors: { reason: [] } }));
+  });
+
+  it("maps payout-specific error codes via mapPayoutApiErrorToMessage without altering Billing/Reception messages", () => {
+    // Billing/Reception keep original IDEMPOTENCY_KEY_REUSED and TIMEOUT
+    expect(
+      mapApiErrorToMessage({
+        code: "IDEMPOTENCY_KEY_REUSED",
+        serverMessage: "ignored",
+        isNetworkError: false,
+      }),
+    ).toBe("This bill could not be submitted. Please start a new bill.");
+    expect(
+      mapApiErrorToMessage({
+        code: "TIMEOUT",
+        serverMessage: "ignored",
+        isNetworkError: false,
+        isTimeout: true,
+      }),
+    ).toBe(
+      "The request timed out. Please check whether the bill was saved before trying again.",
+    );
+
+    // Payouts get payout-specific wording
+    const payoutReused = mapPayoutApiErrorToMessage({
+      code: "IDEMPOTENCY_KEY_REUSED",
+      serverMessage: "ignored",
+      isNetworkError: false,
+    });
+    expect(payoutReused).toBe(
+      "This payout could not be submitted. Please start a new payout.",
+    );
+    expect(payoutReused.toLowerCase()).not.toContain("bill");
+
+    const payoutTimeout = mapPayoutApiErrorToMessage({
+      code: "TIMEOUT",
+      serverMessage: "ignored",
+      isNetworkError: false,
+      isTimeout: true,
+    });
+    expect(payoutTimeout).toBe(
+      "The request timed out. Please check whether the payout was saved before trying again.",
+    );
+    expect(payoutTimeout.toLowerCase()).not.toContain("bill");
+
+    const payoutDoctorNotFound = mapPayoutApiErrorToMessage({
+      code: "DOCTOR_NOT_FOUND",
+      serverMessage: "ignored",
+      isNetworkError: false,
+    });
+    expect(payoutDoctorNotFound).toBe(
+      "The selected doctor was not found in this branch. The balances have been refreshed.",
+    );
+
+    // Payout Step 4.6b strings never mention "bill" or "Void reason"
+    const { overpaidExplanation: _step46aOverpaidExplanation, ...balancesStep46b } =
+      messages.payouts.balances;
+    const payoutStringsBundle = JSON.stringify({
+      reversalReasonMessages: messages.payouts.reversalReasonMessages,
+      errors: messages.payouts.errors,
+      payDialog: messages.payouts.payDialog,
+      reverseDialog: messages.payouts.reverseDialog,
+      balances: balancesStep46b,
+      list: messages.payouts.list,
+    });
+    expect(payoutStringsBundle).not.toMatch(/\bbill\b/i);
+    expect(payoutStringsBundle).not.toMatch(/void reason/i);
   });
 
   it("maps MANAGER_ONLY, PAYOUT_ALREADY_REVERSED, PAYOUT_CLOCK_CONFLICT, and PAYOUT_EXCEEDS_BALANCE safely without leaks or the word owed", () => {

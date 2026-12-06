@@ -9,6 +9,18 @@ export interface ApiErrorInfo {
   isTimeout?: boolean;
 }
 
+export interface ReasonMessages {
+  readonly required: string;
+  readonly length: string;
+  readonly noLetter: string;
+  readonly digitRun: string;
+  readonly invalidUnicode: string;
+  readonly controlChars: string;
+  readonly bidiChars: string;
+  readonly zeroWidth: string;
+  readonly genericFallback: string;
+}
+
 const VALIDATION_MESSAGE_MAP: Readonly<Record<string, string>> = {
   "Username is required": "Username is required.",
   "Password is required": "Password is required.",
@@ -805,6 +817,18 @@ export const messages = {
         switchedToToday: "Showing today's bills.",
       },
     },
+    voidReasonMessages: {
+      required: "Void reason is required.",
+      length: "Void reason must be between 5 and 200 characters.",
+      noLetter: "Describe the reason in Arabic or English words.",
+      digitRun: "Describe the reason in words, without phone numbers.",
+      invalidUnicode: "Void reason contains invalid characters.",
+      controlChars:
+        "Void reason cannot contain control characters, tabs, or line breaks.",
+      bidiChars: "Void reason cannot contain directional control characters.",
+      zeroWidth: "Void reason cannot contain invisible characters.",
+      genericFallback: "Please check your input and try again.",
+    } satisfies ReasonMessages,
   },
   payouts: {
     pageTitle: "Doctor payouts",
@@ -848,12 +872,18 @@ export const messages = {
         owed: "Owed",
         paid: "Paid",
         outstanding: "Outstanding",
+        actions: "Actions",
       },
       inactiveDoctorTag: "Inactive",
       settledLabel: "Settled",
       overpaidBy: (formattedAmount: string) =>
         `Overpaid by ${formattedAmount}`,
       overpaidExplanation: "A bill was voided after this doctor was paid.",
+      payButton: "Pay",
+      payButtonAriaLabel: (doctorName: string, date: string) =>
+        `Pay ${doctorName} for ${date}`,
+      nothingToPayReason: "Nothing to pay",
+      overpaidReason: "Overpaid",
     },
     list: {
       heading: "Payouts",
@@ -875,7 +905,113 @@ export const messages = {
       reversedTag: "Reversed",
       reversedAtLabel: "Reversed",
       reversalReasonLabel: "Reversal reason",
+      reverseButton: "Reverse",
+      reverseButtonAriaLabel: (reference: string) =>
+        `Reverse payout ${reference}`,
       nonePlaceholder: "—",
+    },
+    reversalReasonMessages: {
+      required: "Reversal reason is required.",
+      length: "Reversal reason must be between 5 and 200 characters.",
+      noLetter: "Describe the reason in Arabic or English words.",
+      digitRun: "Describe the reason in words, without phone numbers.",
+      invalidUnicode: "Reversal reason contains invalid characters.",
+      controlChars:
+        "Reversal reason cannot contain control characters, tabs, or line breaks.",
+      bidiChars:
+        "Reversal reason cannot contain directional control characters.",
+      zeroWidth: "Reversal reason cannot contain invisible characters.",
+      genericFallback: "Please check your input and try again.",
+    } satisfies ReasonMessages,
+    errors: {
+      IDEMPOTENCY_KEY_REUSED:
+        "This payout could not be submitted. Please start a new payout.",
+      TIMEOUT:
+        "The request timed out. Please check whether the payout was saved before trying again.",
+      DOCTOR_NOT_FOUND:
+        "The selected doctor was not found in this branch. The balances have been refreshed.",
+    },
+    payDialog: {
+      title: "Record payout",
+      confirmTitle: "Confirm payout",
+      discardTitle: "Discard unconfirmed payout",
+      detailsCaption: "Payout summary",
+      doctorLabel: "Doctor",
+      dateLabel: "Date",
+      outstandingLabel: "Outstanding",
+      amountLabel: "Amount (EGP)",
+      amountPlaceholder: "Whole EGP (e.g. 500)",
+      methodLegend: "Payout method",
+      payButton: "Pay",
+      cancelButton: "Cancel",
+      backButton: "Back",
+      confirmButton: "Confirm and record payout",
+      submittingButton: "Recording...",
+      retryButton: "Retry",
+      discardButton: "Discard and start a new payout",
+      keepLockedButton: "Keep locked",
+      checkingLatestBalance: "Checking the latest balance...",
+      reloadFailedTitle: "Could not check the latest balance.",
+      retryReloadButton: "Retry",
+      missingPrefix: "Before continuing:",
+      missingAmount: "Enter an amount",
+      missingMethod: "Choose a method",
+      validation: {
+        amountRequired: "Enter the payout amount in whole EGP.",
+        amountDecimalsRejected:
+          "Decimals are not allowed. Enter whole EGP only.",
+        amountInvalidFormat:
+          "Enter whole EGP digits only (no commas, spaces, currency text, signs, or decimals).",
+        amountMustBePositive: "Amount must be greater than 0 EGP.",
+        amountExceedsLimit: (formattedMax: string) =>
+          `At most ${formattedMax} can be recorded in one payout. Enter a smaller amount.`,
+        amountExceedsBalance: (formattedOutstanding: string) =>
+          `At most ${formattedOutstanding} can be paid for this doctor and date.`,
+        methodRequired: "Choose a payout method.",
+      },
+      ambiguous: {
+        title: "We could not confirm whether the payout was saved.",
+        guidance:
+          "Closing is disabled until you retry or discard, so nothing is lost. Retrying with the same details is safe and will not create a second payout.",
+        lockedAnnouncement:
+          "Payout confirmation is locked. Retry or discard to continue.",
+        matchingLockedHint:
+          "A payout with the same details was recorded just now. Retrying is safe and will not create a second payout.",
+        matchingResetHint:
+          "A payout with the same details appears in the list. Check it before paying again.",
+        matchingFoundAnnouncement:
+          "A matching payout was found in the list.",
+        discardMessage:
+          "The earlier payout may already have been saved on the server. Discarding will check the latest balance and start a new payout.",
+      },
+      notices: {
+        alreadyCovered:
+          "This payout is already covered. Check the payouts list.",
+        recordedAnnouncement: (reference: string) =>
+          `Payout ${reference} recorded.`,
+      },
+    },
+    reverseDialog: {
+      title: "Reverse payout",
+      detailsCaption: "Payout to reverse",
+      referenceLabel: "Reference",
+      doctorLabel: "Doctor",
+      amountLabel: "Amount",
+      methodLabel: "Method",
+      irreversibleNote: "Reversing cannot be undone.",
+      reasonLabel: "Reversal reason",
+      reasonHint:
+        "Describe the reason. Do not enter patient names or phone numbers.",
+      characterCount: (count: number, max: number) => `${count} / ${max}`,
+      backButton: "Back",
+      confirmButton: "Reverse this payout",
+      submittingButton: "Reversing...",
+      retryButton: "Retry",
+      ambiguousTitle: "We could not confirm whether the payout was reversed.",
+      ambiguousNote:
+        "Retrying is safe. Check the payouts list to see whether the payout shows as reversed.",
+      reversedAnnouncement: (reference: string) =>
+        `Payout ${reference} reversed.`,
     },
   },
   errors: {
@@ -974,12 +1110,31 @@ export function extractExistingTransactionCount(
     : null;
 }
 
+const REASON_SERVER_ERROR_CATEGORY_MAP: Readonly<
+  Record<string, keyof ReasonMessages>
+> = {
+  "Void reason is required": "required",
+  "Void reason must be a string": "genericFallback",
+  "Void reason contains invalid Unicode characters": "invalidUnicode",
+  "Void reason cannot contain control characters, tabs, or line breaks":
+    "controlChars",
+  "Void reason cannot contain bidirectional control characters": "bidiChars",
+  "Void reason cannot contain zero-width characters": "zeroWidth",
+  "Void reason must be between 5 and 200 characters": "length",
+  "Void reason must describe the reason in Arabic or English words": "noLetter",
+  "Describe the reason in words, without phone numbers": "digitRun",
+};
+
 /**
- * Maps a server `VALIDATION_ERROR` field error for the void `reason` field
- * (`details.fieldErrors.reason`) to a client message. Returns `null` when the
- * error does not concern the reason. Never returns raw server text.
+ * Maps a server `VALIDATION_ERROR` field error for the reason field
+ * (`details.fieldErrors.reason`) to a screen-appropriate client message using
+ * the required `reasonMessages` map. Returns `null` when the error does not
+ * concern the reason. Never returns raw server text.
  */
-export function extractVoidReasonFieldError(details: unknown): string | null {
+export function extractVoidReasonFieldError(
+  details: unknown,
+  reasonMessages: ReasonMessages,
+): string | null {
   if (typeof details !== "object" || details === null || Array.isArray(details)) {
     return null;
   }
@@ -998,12 +1153,15 @@ export function extractVoidReasonFieldError(details: unknown): string | null {
   for (const item of reasonErrors) {
     if (
       typeof item === "string" &&
-      Object.prototype.hasOwnProperty.call(VALIDATION_MESSAGE_MAP, item)
+      Object.prototype.hasOwnProperty.call(REASON_SERVER_ERROR_CATEGORY_MAP, item)
     ) {
-      return VALIDATION_MESSAGE_MAP[item] ?? messages.errors.VALIDATION_ERROR;
+      const category = REASON_SERVER_ERROR_CATEGORY_MAP[item];
+      if (category) {
+        return reasonMessages[category];
+      }
     }
   }
-  return messages.errors.VALIDATION_ERROR;
+  return reasonMessages.genericFallback;
 }
 
 export function extractMaxAmountEgp(details: unknown): number | null {
@@ -1201,4 +1359,20 @@ export function mapApiErrorToMessage(error: ApiErrorInfo): string {
     default:
       return messages.errors.UNKNOWN_ERROR;
   }
+}
+
+export function mapPayoutApiErrorToMessage(error: ApiErrorInfo): string {
+  if (error.isTimeout || error.code === "TIMEOUT") {
+    return messages.payouts.errors.TIMEOUT;
+  }
+  if (error.isNetworkError || error.code === "NETWORK_ERROR") {
+    return messages.errors.NETWORK_ERROR;
+  }
+  if (error.code === "IDEMPOTENCY_KEY_REUSED") {
+    return messages.payouts.errors.IDEMPOTENCY_KEY_REUSED;
+  }
+  if (error.code === "DOCTOR_NOT_FOUND") {
+    return messages.payouts.errors.DOCTOR_NOT_FOUND;
+  }
+  return mapApiErrorToMessage(error);
 }
