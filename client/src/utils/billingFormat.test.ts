@@ -11,6 +11,7 @@ describe("billingFormat helpers", () => {
     expect(formatEgp(0)).toBe("0 EGP");
     expect(formatEgp(999)).toBe("999 EGP");
     expect(formatEgp(1000)).toBe("1,000 EGP");
+    expect(formatEgp(1250)).toBe("1,250 EGP");
     expect(formatEgp(1250000)).toBe("1,250,000 EGP");
   });
 

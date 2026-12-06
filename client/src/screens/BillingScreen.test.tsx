@@ -480,8 +480,12 @@ describe("BillingScreen and header navigation", () => {
     // Move manager to prevSingleDay
     fireEvent.change(singleInput, { target: { value: prevSingleDay } });
     await waitFor(() => {
-      const txCalls = calls.filter((c) => c.url.startsWith("/api/transactions"));
-      expect(txCalls.at(-1)?.url).toContain(`date=${prevSingleDay}`);
+      const lastUrl = calls
+        .filter((c) => c.url.startsWith("/api/transactions"))
+        .at(-1)?.url;
+      expect(lastUrl).toContain(`date=${prevSingleDay}`);
+      expect(lastUrl).not.toContain("fromDate=");
+      expect(lastUrl).not.toContain("toDate=");
     });
 
     // Switch to Date range -> prefills fromDate & toDate to prevSingleDay, sends fromDate & toDate (never date)
@@ -523,6 +527,9 @@ describe("BillingScreen and header navigation", () => {
     expect(
       screen.getByText(messages.billing.summary.cashReceivedRange),
     ).toBeInTheDocument();
+    expect(
+      screen.queryByText(/more than the cash received/i),
+    ).not.toBeInTheDocument();
     expect(screen.queryByText(/\bowed\b/i)).not.toBeInTheDocument();
     // Range mode includes YYYY-MM-DD in time cell
     expect(screen.getByText(`${validFrom} 09:15`)).toBeInTheDocument();
@@ -594,6 +601,8 @@ describe("BillingScreen and header navigation", () => {
         .filter((c) => c.url.startsWith("/api/transactions"))
         .at(-1)?.url;
       expect(lastUrl).toContain(`date=${prevSingleDay}`);
+      expect(lastUrl).not.toContain("fromDate=");
+      expect(lastUrl).not.toContain("toDate=");
     });
   });
 
@@ -809,7 +818,7 @@ describe("BillingScreen and header navigation", () => {
       return jsonResponse(200, { status: "ok", database: "connected" });
     });
 
-    renderAppAt(["/billing"]);
+    const recView = renderAppAt(["/billing"]);
 
     // 1. Unfiltered single day with cash shortfall & voided note
     expect(
@@ -912,6 +921,44 @@ describe("BillingScreen and header navigation", () => {
     );
     expect(voidedMessages.length).toBeGreaterThanOrEqual(1);
     expect(screen.queryByText(/no bills/i)).not.toBeInTheDocument();
+    recView.unmount();
+
+    // 4. Manager also sees the voided note when voidedCount > 0
+    const mgrUser = makeUser({
+      id: 1,
+      role: "manager",
+      defaultBranchId: 1,
+      branches: [b1],
+    });
+    installFetchMock(async (call) => {
+      if (call.url === "/api/auth/me") {
+        return jsonResponse(200, { user: mgrUser });
+      }
+      if (call.url === "/api/branches") {
+        return jsonResponse(200, { branches: [b1], defaultBranchId: 1 });
+      }
+      if (call.url.startsWith("/api/doctors")) {
+        return jsonResponse(200, { doctors: [makeDoctor()] });
+      }
+      if (call.url.startsWith("/api/transactions")) {
+        return jsonResponse(
+          200,
+          makeListResponse({
+            summary: makeSummary({
+              voidedCount: 2,
+              voidedAmount: 500,
+            }),
+            dateWindow: { earliestDate: null, latestDate: today },
+          }),
+        );
+      }
+      return jsonResponse(200, { status: "ok", database: "connected" });
+    });
+
+    renderAppAt(["/billing"]);
+    expect(
+      await screen.findByText(messages.billing.summary.voidedNote(2, "500 EGP")),
+    ).toBeInTheDocument();
   });
 
   it("resolves doctor names across all 4 steps, keeps selected inactive doctor in dropdown, renders shares/Vezeeta/footnote, and hides voidReason from receptionists", async () => {
@@ -1296,7 +1343,16 @@ describe("BillingScreen and header navigation", () => {
     await user.click(
       screen.getByRole("button", { name: messages.billing.buttons.refresh }),
     );
-    expect(screen.getByText(messages.billing.states.updating)).toBeInTheDocument();
+    const updatingBadge = screen.getByText(messages.billing.states.updating);
+    expect(updatingBadge).toBeInTheDocument();
+    const summarySection = updatingBadge.closest("section")!;
+    const billsSection = screen
+      .getByRole("heading", { name: messages.billing.list.heading })
+      .closest("section")!;
+    expect(summarySection).toHaveAttribute("aria-busy", "true");
+    expect(summarySection.className).toContain("opacity-60");
+    expect(billsSection.className).toContain("opacity-60");
+
     refreshDeferred.resolve(
       jsonResponse(
         200,
@@ -1314,6 +1370,9 @@ describe("BillingScreen and header navigation", () => {
         screen.queryByText(messages.billing.states.updating),
       ).not.toBeInTheDocument();
     });
+    expect(summarySection).toHaveAttribute("aria-busy", "false");
+    expect(summarySection.className).not.toContain("opacity-60");
+    expect(billsSection.className).not.toContain("opacity-60");
     expect(
       calls.filter((c) => c.url.startsWith("/api/transactions")).at(-1)?.url,
     ).not.toContain("beforeId=");
