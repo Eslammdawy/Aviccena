@@ -1,0 +1,415 @@
+{
+  "version": 1,
+  "valid": [
+    {
+      "name": "min_5_ascii",
+      "note": "Exactly 5 code points (lower boundary).",
+      "input": "abcde",
+      "normalized": "abcde"
+    },
+    {
+      "name": "max_200_ascii",
+      "note": "Exactly 200 code points (upper boundary).",
+      "input": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "normalized": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
+      "name": "emoji_at_min_boundary",
+      "note": "4 letters + 1 astral emoji = 5 code points (6 UTF-16 units).",
+      "input": "abcd😀",
+      "normalized": "abcd😀"
+    },
+    {
+      "name": "emoji_at_max_boundary",
+      "note": "199 letters + 1 astral emoji = 200 code points.",
+      "input": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa😀",
+      "normalized": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa😀"
+    },
+    {
+      "name": "english_with_digits_and_dash",
+      "note": "English reason with short digit groups and an en dash.",
+      "input": "Wrong amount – charged 350 instead of 250",
+      "normalized": "Wrong amount – charged 350 instead of 250"
+    },
+    {
+      "name": "arabic_with_arabic_indic_digits",
+      "note": "Arabic reason with Arabic-Indic digits and an em dash.",
+      "input": "خطأ في المبلغ — تم تسجيل ٣٥٠ بدلا\u064B من ٢٥٠",
+      "normalized": "خطأ في المبلغ — تم تسجيل ٣٥٠ بدلا\u064B من ٢٥٠"
+    },
+    {
+      "name": "english_with_emoji",
+      "note": "Emoji alongside words is allowed.",
+      "input": "Duplicate bill 🔁",
+      "normalized": "Duplicate bill 🔁"
+    },
+    {
+      "name": "collapse_extra_spaces",
+      "note": "Leading/trailing spaces trimmed and inner runs collapsed.",
+      "input": "  Wrong   amount  entered  ",
+      "normalized": "Wrong amount entered"
+    },
+    {
+      "name": "nbsp_collapsed_to_min",
+      "note": "Non-breaking spaces collapse to one space; 5 code points after normalisation.",
+      "input": "  ab\u00A0\u00A0cd  ",
+      "normalized": "ab cd"
+    },
+    {
+      "name": "padded_to_200_after_normalization",
+      "note": "Over 200 raw units, exactly 200 code points after collapsing and trimming.",
+      "input": "  \u00A0aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\u00A0\u2003  bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\u00A0 ",
+      "normalized": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    },
+    {
+      "name": "em_and_thin_space_collapsed",
+      "note": "Em space + thin space run collapses to one ASCII space.",
+      "input": "Wrong\u2003\u2009amount",
+      "normalized": "Wrong amount"
+    },
+    {
+      "name": "ideographic_space_collapsed",
+      "note": "Ideographic space (Zs) collapses to one ASCII space.",
+      "input": "Bill\u3000duplicated",
+      "normalized": "Bill duplicated"
+    },
+    {
+      "name": "decomposed_latin_nfc",
+      "note": "Decomposed e + combining acute normalises to precomposed e-acute.",
+      "input": "Jose\u0301 voided",
+      "normalized": "José voided"
+    },
+    {
+      "name": "decomposed_arabic_nfc",
+      "note": "Alef + combining hamza below normalises to precomposed alef with hamza below.",
+      "input": "ا\u0655لغاء مكرر",
+      "normalized": "إلغاء مكرر"
+    },
+    {
+      "name": "arabic_harakat_reordered",
+      "note": "Arabic diacritics count with their letters; NFC reorders shadda+fatha canonically.",
+      "input": "م\u064Fك\u064Eر\u0651\u064Eر",
+      "normalized": "م\u064Fك\u064Eر\u064E\u0651ر"
+    },
+    {
+      "name": "seven_ascii_digits",
+      "note": "A run of 7 ASCII digits is allowed.",
+      "input": "Invoice 1234567 error",
+      "normalized": "Invoice 1234567 error"
+    },
+    {
+      "name": "seven_arabic_indic_digits",
+      "note": "A run of 7 Arabic-Indic digits is allowed.",
+      "input": "فاتورة ١٢٣٤٥٦٧ خطأ",
+      "normalized": "فاتورة ١٢٣٤٥٦٧ خطأ"
+    },
+    {
+      "name": "seven_extended_arabic_indic_digits",
+      "note": "A run of 7 Extended Arabic-Indic digits is allowed.",
+      "input": "فاتورة ۱۲۳۴۵۶۷ خطأ",
+      "normalized": "فاتورة ۱۲۳۴۵۶۷ خطأ"
+    },
+    {
+      "name": "seven_mixed_digits",
+      "note": "A mixed run of 7 digits across systems is allowed.",
+      "input": "Ref 123٤٥۶۷ wrong",
+      "normalized": "Ref 123٤٥۶۷ wrong"
+    },
+    {
+      "name": "several_short_digit_groups",
+      "note": "Several digit groups separated by spaces never form a run of 8.",
+      "input": "Ref 1234 5678 9012 entered twice",
+      "normalized": "Ref 1234 5678 9012 entered twice"
+    },
+    {
+      "name": "single_letter_with_digits",
+      "note": "One Latin letter is enough; digits run of 4.",
+      "input": "x 1234",
+      "normalized": "x 1234"
+    },
+    {
+      "name": "arabic_words_only",
+      "note": "Short Arabic-only reason.",
+      "input": "مكرر خطأ",
+      "normalized": "مكرر خطأ"
+    },
+    {
+      "name": "accented_latin_precomposed",
+      "note": "Precomposed accented Latin letters count as Latin letters.",
+      "input": "Café refund",
+      "normalized": "Café refund"
+    }
+  ],
+  "invalid": [
+    {
+      "name": "empty",
+      "note": "Empty input.",
+      "input": "",
+      "category": "too_short"
+    },
+    {
+      "name": "whitespace_only",
+      "note": "Only spaces; empty after trimming.",
+      "input": "     ",
+      "category": "too_short"
+    },
+    {
+      "name": "four_ascii",
+      "note": "4 code points (just below the minimum).",
+      "input": "abcd",
+      "category": "too_short"
+    },
+    {
+      "name": "four_with_emoji",
+      "note": "3 letters + 1 emoji = 4 code points although 5 UTF-16 units.",
+      "input": "abc😀",
+      "category": "too_short"
+    },
+    {
+      "name": "trimmed_to_three",
+      "note": "3 letters after trimming.",
+      "input": "   abc   ",
+      "category": "too_short"
+    },
+    {
+      "name": "nfc_reduces_below_min",
+      "note": "5 code points raw, 4 after NFC composition.",
+      "input": "Cafe\u0301",
+      "category": "too_short"
+    },
+    {
+      "name": "four_arabic_indic_digits",
+      "note": "Length is checked before the letter rule.",
+      "input": "١٢٣٤",
+      "category": "too_short"
+    },
+    {
+      "name": "ascii_201",
+      "note": "201 code points.",
+      "input": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "category": "too_long"
+    },
+    {
+      "name": "emoji_over_max",
+      "note": "200 letters + 1 emoji = 201 code points.",
+      "input": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa😀",
+      "category": "too_long"
+    },
+    {
+      "name": "over_max_after_collapse",
+      "note": "Still 201 code points after collapsing the space run.",
+      "input": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa   bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "category": "too_long"
+    },
+    {
+      "name": "digits_only_ascii",
+      "note": "No letter.",
+      "input": "12345",
+      "category": "no_letter"
+    },
+    {
+      "name": "digits_and_dashes",
+      "note": "No letter.",
+      "input": "12-34-56",
+      "category": "no_letter"
+    },
+    {
+      "name": "arabic_indic_digits_only",
+      "note": "No letter.",
+      "input": "١٢٣٤٥",
+      "category": "no_letter"
+    },
+    {
+      "name": "arabic_indic_digits_with_slash",
+      "note": "No letter.",
+      "input": "١٢/٣٤٥",
+      "category": "no_letter"
+    },
+    {
+      "name": "extended_arabic_indic_digits_only",
+      "note": "No letter.",
+      "input": "۱۲۳۴۵",
+      "category": "no_letter"
+    },
+    {
+      "name": "dashes_only",
+      "note": "Symbols only.",
+      "input": "-----",
+      "category": "no_letter"
+    },
+    {
+      "name": "symbols_only",
+      "note": "Symbols only.",
+      "input": "!@#$%^&*",
+      "category": "no_letter"
+    },
+    {
+      "name": "emoji_only",
+      "note": "Emoji only.",
+      "input": "😀😁😂😃😄",
+      "category": "no_letter"
+    },
+    {
+      "name": "greek_only",
+      "note": "Letters from a script other than Arabic or Latin.",
+      "input": "αβγδε",
+      "category": "no_letter"
+    },
+    {
+      "name": "eight_digits_no_letter",
+      "note": "The letter rule is checked before the digit-run rule.",
+      "input": "12345678",
+      "category": "no_letter"
+    },
+    {
+      "name": "eight_ascii_digits",
+      "note": "Run of 8 ASCII digits.",
+      "input": "Call 01012345",
+      "category": "digit_run"
+    },
+    {
+      "name": "eleven_ascii_digits",
+      "note": "Run of 11 ASCII digits.",
+      "input": "Ref 12345678901",
+      "category": "digit_run"
+    },
+    {
+      "name": "eight_arabic_indic_digits",
+      "note": "Run of 8 Arabic-Indic digits.",
+      "input": "اتصال ٠١٠١٢٣٤٥",
+      "category": "digit_run"
+    },
+    {
+      "name": "eight_extended_arabic_indic_digits",
+      "note": "Run of 8 Extended Arabic-Indic digits.",
+      "input": "اتصال ۰۱۲۳۴۵۶۷",
+      "category": "digit_run"
+    },
+    {
+      "name": "eight_mixed_digits",
+      "note": "Mixed run of 8 digits across systems.",
+      "input": "Mixed 1234٥٦٧٨ note",
+      "category": "digit_run"
+    },
+    {
+      "name": "tab",
+      "note": "Tab character.",
+      "input": "Wrong\tamount",
+      "category": "forbidden_character"
+    },
+    {
+      "name": "line_feed",
+      "note": "Line feed.",
+      "input": "Wrong\namount",
+      "category": "forbidden_character"
+    },
+    {
+      "name": "carriage_return",
+      "note": "Carriage return.",
+      "input": "Wrong\ramount",
+      "category": "forbidden_character"
+    },
+    {
+      "name": "nul",
+      "note": "NUL control character.",
+      "input": "Wrong\u0000amount",
+      "category": "forbidden_character"
+    },
+    {
+      "name": "delete_control",
+      "note": "DEL control character.",
+      "input": "Wrong\u007Famount",
+      "category": "forbidden_character"
+    },
+    {
+      "name": "c1_next_line",
+      "note": "C1 NEL control character.",
+      "input": "Wrong\u0085amount",
+      "category": "forbidden_character"
+    },
+    {
+      "name": "line_separator",
+      "note": "U+2028 line separator.",
+      "input": "Wrong\u2028amount",
+      "category": "forbidden_character"
+    },
+    {
+      "name": "paragraph_separator",
+      "note": "U+2029 paragraph separator.",
+      "input": "Wrong\u2029amount",
+      "category": "forbidden_character"
+    },
+    {
+      "name": "bidi_rlo",
+      "note": "Right-to-left override.",
+      "input": "Wrong\u202Eamount",
+      "category": "forbidden_character"
+    },
+    {
+      "name": "bidi_lri",
+      "note": "Left-to-right isolate.",
+      "input": "Wrong\u2066amount",
+      "category": "forbidden_character"
+    },
+    {
+      "name": "bidi_rlm",
+      "note": "Right-to-left mark.",
+      "input": "Wrong\u200Famount",
+      "category": "forbidden_character"
+    },
+    {
+      "name": "bidi_alm",
+      "note": "Arabic letter mark.",
+      "input": "Wrong\u061Camount",
+      "category": "forbidden_character"
+    },
+    {
+      "name": "zero_width_space",
+      "note": "Zero-width space.",
+      "input": "Wrong\u200Bamount",
+      "category": "forbidden_character"
+    },
+    {
+      "name": "zero_width_non_joiner",
+      "note": "Zero-width non-joiner.",
+      "input": "Wrong\u200Camount",
+      "category": "forbidden_character"
+    },
+    {
+      "name": "zero_width_joiner",
+      "note": "Zero-width joiner.",
+      "input": "Wrong\u200Damount",
+      "category": "forbidden_character"
+    },
+    {
+      "name": "word_joiner",
+      "note": "Word joiner.",
+      "input": "Wrong\u2060amount",
+      "category": "forbidden_character"
+    },
+    {
+      "name": "byte_order_mark",
+      "note": "BOM / zero-width no-break space.",
+      "input": "Wrong\uFEFFamount",
+      "category": "forbidden_character"
+    },
+    {
+      "name": "lone_high_surrogate",
+      "note": "Unpaired high surrogate.",
+      "input": "Wrong amount\uD800",
+      "category": "forbidden_character"
+    },
+    {
+      "name": "lone_low_surrogate",
+      "note": "Unpaired low surrogate.",
+      "input": "\uDC00Wrong amount",
+      "category": "forbidden_character"
+    },
+    {
+      "name": "zero_width_in_short_text",
+      "note": "Forbidden characters are checked before length.",
+      "input": "\u200Bab",
+      "category": "forbidden_character"
+    }
+  ]
+}

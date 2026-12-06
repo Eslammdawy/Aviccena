@@ -36,3 +36,22 @@ Implemented in `client/src/utils/billingValidation.ts`:
   - `server/src/domain/split.test.ts` (against `calculateSplit()`)
   - `client/src/utils/billingSplit.test.ts` (against `calculateClientSplitPreview()`)
 - **Rule**: Any change to split arithmetic, half-up rounding, platform capping, or input validity bounds **must update `shared/split-test-vectors.json` first** and be reviewed like production code.
+
+## 4. Void Reason Validation & Shared Test Vectors (`shared/void-reason-test-vectors.json`)
+
+- **Rules (checked in server order)**:
+  1. Reject unpaired surrogates, control characters (`\p{Cc}`, including tabs and line breaks), line/paragraph separators (`U+2028`, `U+2029`), bidirectional control characters, and zero-width characters on the raw input.
+  2. Collapse Unicode space runs (`\p{Zs}+`) to a single ASCII space, trim leading/trailing spaces, and normalize to NFC.
+  3. Enforce `5`–`200` Unicode code points (`Array.from(normalized).length`, so an astral emoji counts as 1 code point and combining marks normalized into precomposed NFC characters are counted after NFC).
+  4. Require at least one Arabic or Latin letter (`(?=\p{L})(?:\p{Script=Latin}|\p{Script=Arabic})`).
+  5. Reject any run of 8 or more consecutive digits across ASCII (`0`–`9`), Arabic-Indic (`٠`–`٩`), and Extended Arabic-Indic (`۰`–`۹`) digits.
+- **Implementations**:
+  - Server authority: `voidReasonSchema` in `server/src/schemas/transactions.ts`.
+  - Client fast-feedback copy: `client/src/utils/voidReasonValidation.ts`.
+- **Shared Test Vectors (`shared/void-reason-test-vectors.json`)**:
+  - **Location**: `shared/void-reason-test-vectors.json` at the repository root (test data only; never imported by production code).
+  - **Format**: `{ "version": 1, "valid": [{ "name", "note", "input", "normalized" }], "invalid": [{ "name", "note", "input", "category" }] }` where `category` is one of `"too_short" | "too_long" | "no_letter" | "digit_run" | "forbidden_character"`, and invisible/control/bidi/surrogate/non-ASCII-space characters in inputs are written with `\u` JSON escapes.
+  - **Verified By**:
+    - `server/src/schemas/transactions.test.ts` (against `voidReasonSchema`)
+    - `client/src/utils/voidReasonValidation.test.ts` (against `checkVoidReason` / `normalizeVoidReason` / `countVoidReasonCodePoints`)
+  - **Rule**: Any change to the void reason rules **must update `shared/void-reason-test-vectors.json` first** and be reviewed like production code.

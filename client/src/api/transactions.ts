@@ -7,9 +7,12 @@ import type {
   ListTransactionsParams,
   ListTransactionsResponse,
   Transaction,
+  VoidTransactionResponse,
+  VoidedTransaction,
 } from "./types";
 
 export const CREATE_TRANSACTION_TIMEOUT_MS = 30_000;
+export const VOID_TRANSACTION_TIMEOUT_MS = 30_000;
 
 export async function getBillingLimits(
   signal?: AbortSignal,
@@ -46,6 +49,34 @@ export async function createTransactionRequest(
       signal,
       scopedBranchId: payload.branchId,
       timeoutMs: CREATE_TRANSACTION_TIMEOUT_MS,
+    },
+  );
+  return response.transaction;
+}
+
+export interface VoidTransactionPayload {
+  branchId: number;
+  /** Sent exactly as typed; the server normalises and stores it. */
+  reason: string;
+}
+
+/**
+ * `POST /api/transactions/:id/void`. The reason travels only in the JSON body,
+ * never in the URL.
+ */
+export async function voidTransactionRequest(
+  transactionId: number,
+  payload: VoidTransactionPayload,
+  signal?: AbortSignal,
+): Promise<VoidedTransaction> {
+  const response = await apiRequest<VoidTransactionResponse>(
+    `/api/transactions/${encodeURIComponent(String(transactionId))}/void`,
+    {
+      method: "POST",
+      body: { branchId: payload.branchId, reason: payload.reason },
+      signal,
+      scopedBranchId: payload.branchId,
+      timeoutMs: VOID_TRANSACTION_TIMEOUT_MS,
     },
   );
   return response.transaction;

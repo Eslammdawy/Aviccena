@@ -1,3 +1,4 @@
+import type { RefObject } from "react";
 import type {
   ManagerTransactionListItem,
   TransactionListItem,
@@ -22,6 +23,9 @@ export interface BillsListProps {
   isLoadingMore: boolean;
   loadMoreError: string | null;
   showDelayedBillNote?: boolean;
+  listHeadingRef?: RefObject<HTMLHeadingElement | null>;
+  isVoiding?: boolean;
+  onRequestVoid?: (bill: TransactionListItem) => void;
   resolveDoctorDisplay: (doctorId: number) => DoctorDisplayInfo;
   onLoadMore: () => void;
   onRetryLoadMore: () => void;
@@ -44,6 +48,9 @@ export function BillsList({
   isLoadingMore,
   loadMoreError,
   showDelayedBillNote = false,
+  listHeadingRef,
+  isVoiding = false,
+  onRequestVoid,
   resolveDoctorDisplay,
   onLoadMore,
   onRetryLoadMore,
@@ -61,7 +68,9 @@ export function BillsList({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3
           id="billing-list-heading"
-          className="text-base font-semibold text-slate-900"
+          ref={listHeadingRef}
+          tabIndex={-1}
+          className="rounded text-base font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-500"
         >
           {messages.billing.list.heading}
         </h3>
@@ -272,6 +281,18 @@ export function BillsList({
                           <span className="inline-flex rounded-full border border-rose-200 bg-rose-50 px-2 py-0.5 text-xs font-medium text-rose-900">
                             {messages.billing.list.voidedTag}
                           </span>
+                        ) : isManager && onRequestVoid ? (
+                          <button
+                            type="button"
+                            disabled={isReloading || isLoadingMore || isVoiding}
+                            aria-label={messages.billing.list.voidButtonAriaLabel(
+                              bill.reference,
+                            )}
+                            onClick={() => onRequestVoid(bill)}
+                            className="rounded-md border border-rose-300 bg-white px-2 py-0.5 text-xs font-medium text-rose-800 hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-50"
+                          >
+                            {messages.billing.list.voidButton}
+                          </button>
                         ) : (
                           <span className="text-xs text-slate-400">
                             {messages.billing.list.nonePlaceholder}

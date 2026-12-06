@@ -606,11 +606,46 @@ export const messages = {
       voidedTag: "Voided",
       voidedAtLabel: "Voided at",
       voidReasonLabel: "Void reason",
+      voidButton: "Void",
+      voidButtonAriaLabel: (reference: string) => `Void bill ${reference}`,
       inactiveDoctorTag: "Inactive",
       inactiveDoctorFallback: "Inactive doctor",
       nonePlaceholder: "—",
       roundingFootnote:
         "Amounts are rounded to whole pounds, so they can differ slightly from the percentage.",
+    },
+    voidDialog: {
+      title: "Void bill",
+      detailsCaption: "Bill to void",
+      referenceLabel: "Reference",
+      amountLabel: "Amount",
+      doctorLabel: "Doctor",
+      paymentMethodLabel: "Payment method",
+      sourceLabel: "Source",
+      irreversibleNote: "Voiding cannot be undone.",
+      reasonLabel: "Reason for voiding",
+      reasonHint:
+        "Describe the reason. Do not enter patient names or phone numbers.",
+      characterCount: (count: number, max: number) => `${count} / ${max}`,
+      backButton: "Back",
+      confirmButton: "Void this bill",
+      submittingButton: "Voiding…",
+      retryButton: "Retry",
+      ambiguousTitle: "We could not confirm whether the bill was voided.",
+      ambiguousNote:
+        "Retrying is safe. Check the bills list to see whether the bill shows as voided.",
+      voidedAnnouncement: (reference: string) => `Bill ${reference} voided.`,
+      validation: {
+        required: "Void reason is required.",
+        length: "Void reason must be between 5 and 200 characters.",
+        noLetter: "Describe the reason in Arabic or English words.",
+        digitRun: "Describe the reason in words, without phone numbers.",
+        invalidUnicode: "Void reason contains invalid characters.",
+        controlChars:
+          "Void reason cannot contain control characters, tabs, or line breaks.",
+        bidiChars: "Void reason cannot contain directional control characters.",
+        zeroWidth: "Void reason cannot contain invisible characters.",
+      },
     },
     patientSources: {
       doctor_referral: "Doctor referral",
@@ -852,6 +887,38 @@ export function extractExistingTransactionCount(
   return typeof raw === "number" && Number.isSafeInteger(raw) && raw > 0
     ? raw
     : null;
+}
+
+/**
+ * Maps a server `VALIDATION_ERROR` field error for the void `reason` field
+ * (`details.fieldErrors.reason`) to a client message. Returns `null` when the
+ * error does not concern the reason. Never returns raw server text.
+ */
+export function extractVoidReasonFieldError(details: unknown): string | null {
+  if (typeof details !== "object" || details === null || Array.isArray(details)) {
+    return null;
+  }
+  const fieldErrors = (details as { fieldErrors?: unknown }).fieldErrors;
+  if (
+    typeof fieldErrors !== "object" ||
+    fieldErrors === null ||
+    Array.isArray(fieldErrors)
+  ) {
+    return null;
+  }
+  const reasonErrors = (fieldErrors as Record<string, unknown>).reason;
+  if (!Array.isArray(reasonErrors) || reasonErrors.length === 0) {
+    return null;
+  }
+  for (const item of reasonErrors) {
+    if (
+      typeof item === "string" &&
+      Object.prototype.hasOwnProperty.call(VALIDATION_MESSAGE_MAP, item)
+    ) {
+      return VALIDATION_MESSAGE_MAP[item] ?? messages.errors.VALIDATION_ERROR;
+    }
+  }
+  return messages.errors.VALIDATION_ERROR;
 }
 
 export function extractMaxAmountEgp(details: unknown): number | null {

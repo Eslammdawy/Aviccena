@@ -6,6 +6,7 @@ import {
   createTransactionRequest,
   getBillingLimits,
   listTransactions,
+  voidTransactionRequest,
 } from "../api/transactions";
 import type {
   BillingLimits,
@@ -14,10 +15,12 @@ import type {
   ListTransactionsParams,
   PatientSource,
   PaymentMethod,
+  TransactionListItem,
 } from "../api/types";
 import { useAuth } from "../auth/AuthContext";
 import {
   extractExistingTransactionCount,
+  extractVoidReasonFieldError,
   mapApiErrorToMessage,
   messages,
 } from "../i18n/messages";
@@ -32,6 +35,7 @@ import {
   type NewBillFieldErrors,
   type NewBillFieldKey,
 } from "../utils/billingValidation";
+import { checkVoidReason } from "../utils/voidReasonValidation";
 import {
   addDaysToIsoDate,
   getCairoTodayDate,
@@ -49,6 +53,7 @@ import {
   NewBillDialogs,
   type ConfirmSaveSummary,
 } from "./billing/NewBillDialogs";
+import { VoidBillDialog, type VoidBillTarget } from "./billing/VoidBillDialog";
 import type {
   BillSavedBannerInfo,
   BillingDataState,
@@ -261,6 +266,16 @@ export function BillingScreen() {
   const [pendingFocusField, setPendingFocusField] =
     useState<NewBillFieldKey | null>(null);
 
+  const [voidTarget, setVoidTarget] = useState<VoidBillTarget | null>(null);
+  const [voidReason, setVoidReason] = useState("");
+  const [voidReasonTouched, setVoidReasonTouched] = useState(false);
+  const [voidServerReasonError, setVoidServerReasonError] = useState<
+    string | null
+  >(null);
+  const [voidFormError, setVoidFormError] = useState<string | null>(null);
+  const [voidIsAmbiguous, setVoidIsAmbiguous] = useState(false);
+  const [isVoiding, setIsVoiding] = useState(false);
+
   const doctorsRequestSeqRef = useRef(0);
   const bookingsRequestSeqRef = useRef(0);
   const activeBookingsControllerRef = useRef<AbortController | null>(null);
@@ -269,11 +284,16 @@ export function BillingScreen() {
   const activeListControllerRef = useRef<AbortController | null>(null);
   const preserveNoticeOnNextReloadRef = useRef(false);
   const isSubmittingBillRef = useRef(false);
+  const isVoidingRef = useRef(false);
+  const activeVoidControllerRef = useRef<AbortController | null>(null);
   const ambiguousReloadTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
     null,
   );
   const errorBannerRef = useRef<HTMLDivElement | null>(null);
   const noticeBannerRef = useRef<HTMLDivElement | null>(null);
+  const billsHeadingRef = useRef<HTMLHeadingElement | null>(null);
+  const voidReasonInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const voidReturnFocusRef = useRef<HTMLElement | null>(null);
   const doctorSelectRef = useRef<HTMLSelectElement | null>(null);
   const amountInputRef = useRef<HTMLInputElement | null>(null);
   const clinicPercentInputRef = useRef<HTMLInputElement | null>(null);
@@ -306,6 +326,15 @@ export function BillingScreen() {
     }
   }, []);
 
+  const resetVoidDialogState = useCallback(() => {
+    setVoidTarget(null);
+    setVoidReason("");
+    setVoidReasonTouched(false);
+    setVoidServerReasonError(null);
+    setVoidFormError(null);
+    setVoidIsAmbiguous(false);
+  }, []);
+
   useEffect(() => {
     // Persist initial NewBillDraft (including its generated idempotencyKey)
     // inside WorkspaceDataProvider so it survives Reception <-> Billing navigation.
@@ -318,9 +347,14 @@ export function BillingScreen() {
       activeListControllerRef.current = null;
       activeBookingsControllerRef.current?.abort();
       activeBookingsControllerRef.current = null;
+      activeVoidControllerRef.current?.abort();
+      activeVoidControllerRef.current = null;
+      isVoidingRef.current = false;
+      setIsVoiding(false);
+      resetVoidDialogState();
       clearAmbiguousReloadTimer();
     });
-  }, [clearAmbiguousReloadTimer, registerCleanup]);
+  }, [clearAmbiguousReloadTimer, registerCleanup, resetVoidDialogState]);
 
   const fetchBillingLimitsIfNeeded = useCallback(() => {
     if (!user || limitsRef.current !== null || limitsFetchingRef.current) {
@@ -1663,6 +1697,185 @@ export function BillingScreen() {
     });
   };
 
+  // --- Void Bill Dialog Handlers ---
+
+  const handleRequestVoid = (bill: TransactionListItem): void => {
+    if (
+      !isManager ||
+      bill.voided ||
+      isVoidingRef.current ||
+      voidTarget !== null
+    ) {
+      return;
+    }
+    const doctorInfo = resolveDoctorDisplay(bill.doctorId);
+    voidReturnFocusRef.current = null;
+    setVoidReason("");
+    setVoidReasonTouched(false);
+    setVoidServerReasonError(null);
+    setVoidFormError(null);
+    setVoidIsAmbiguous(false);
+    setVoidTarget({
+      id: bill.id,
+      reference: bill.reference,
+      amount: bill.amount,
+      doctorName: doctorInfo.name,
+      paymentMethod: bill.paymentMethod,
+      patientSource: bill.patientSource,
+    });
+  };
+
+  const handleCancelVoidDialog = (): void => {
+    if (isVoidingRef.current) {
+      return;
+    }
+    voidReturnFocusRef.current = null;
+    resetVoidDialogState();
+  };
+
+  const closeVoidDialogAndFocusHeading = (): void => {
+    voidReturnFocusRef.current = billsHeadingRef.current;
+    resetVoidDialogState();
+  };
+
+  const handleVoidReasonChange = (value: string): void => {
+    setVoidReason(value);
+    setVoidServerReasonError(null);
+    setVoidFormError(null);
+  };
+
+  const handleSubmitVoid = async (): Promise<void> => {
+    if (!isManager || isVoidingRef.current || voidTarget === null) {
+      return;
+    }
+    if (!checkVoidReason(voidReason).ok) {
+      return;
+    }
+
+    const target = voidTarget;
+    const rawReason = voidReason;
+
+    const requestController = new AbortController();
+    activeVoidControllerRef.current = requestController;
+    isVoidingRef.current = true;
+    setIsVoiding(true);
+    setVoidServerReasonError(null);
+    setVoidFormError(null);
+
+    try {
+      const result = await runScopedRequest(async (branchSignal) => {
+        const unlink = linkAbortSignals(branchSignal, requestController);
+        try {
+          return await voidTransactionRequest(
+            target.id,
+            { branchId, reason: rawReason },
+            requestController.signal,
+          );
+        } finally {
+          unlink();
+        }
+      });
+
+      if (activeVoidControllerRef.current === requestController) {
+        activeVoidControllerRef.current = null;
+      }
+      isVoidingRef.current = false;
+      setIsVoiding(false);
+
+      if (!result.ok || requestController.signal.aborted) {
+        resetVoidDialogState();
+        return;
+      }
+
+      closeVoidDialogAndFocusHeading();
+      setReloadError(null);
+      setNoticeMessage(null);
+      setLiveAnnouncement(
+        messages.billing.voidDialog.voidedAnnouncement(result.data.reference),
+      );
+      setReloadNonce((n) => n + 1);
+    } catch (err) {
+      if (activeVoidControllerRef.current === requestController) {
+        activeVoidControllerRef.current = null;
+      }
+      isVoidingRef.current = false;
+      setIsVoiding(false);
+
+      if (err instanceof ApiError && err.isAborted) {
+        return;
+      }
+
+      if (
+        err instanceof ApiError &&
+        (err.status === 401 || err.code === "PASSWORD_CHANGE_REQUIRED")
+      ) {
+        resetVoidDialogState();
+        return;
+      }
+
+      if (isAmbiguousTransactionError(err)) {
+        setVoidServerReasonError(null);
+        setVoidFormError(null);
+        setVoidIsAmbiguous(true);
+        preserveNoticeOnNextReloadRef.current = true;
+        setReloadNonce((n) => n + 1);
+        return;
+      }
+
+      if (err instanceof ApiError) {
+        if (err.code === "ALREADY_VOIDED") {
+          const msg = mapApiErrorToMessage(err);
+          closeVoidDialogAndFocusHeading();
+          preserveNoticeOnNextReloadRef.current = true;
+          setNoticeMessage(msg);
+          setLiveAnnouncement(msg);
+          setReloadNonce((n) => n + 1);
+          return;
+        }
+
+        if (err.status === 403 || err.status === 404) {
+          const msg = mapApiErrorToMessage(err);
+          closeVoidDialogAndFocusHeading();
+          preserveNoticeOnNextReloadRef.current = true;
+          setNoticeMessage(msg);
+          setLiveAnnouncement(msg);
+          setReloadNonce((n) => n + 1);
+          return;
+        }
+
+        if (err.code === "VOID_CLOCK_CONFLICT") {
+          setVoidServerReasonError(null);
+          setVoidIsAmbiguous(false);
+          setVoidFormError(mapApiErrorToMessage(err));
+          return;
+        }
+
+        if (err.code === "VALIDATION_ERROR") {
+          const reasonErr = extractVoidReasonFieldError(err.details);
+          setVoidIsAmbiguous(false);
+          if (reasonErr !== null) {
+            setVoidServerReasonError(reasonErr);
+            setVoidFormError(null);
+            voidReasonInputRef.current?.focus();
+          } else {
+            setVoidServerReasonError(null);
+            setVoidFormError(mapApiErrorToMessage(err));
+          }
+          return;
+        }
+
+        setVoidServerReasonError(null);
+        setVoidIsAmbiguous(false);
+        setVoidFormError(mapApiErrorToMessage(err));
+        return;
+      }
+
+      setVoidServerReasonError(null);
+      setVoidIsAmbiguous(false);
+      setVoidFormError(messages.errors.UNKNOWN_ERROR);
+    }
+  };
+
   if (!user) {
     return null;
   }
@@ -1930,6 +2143,9 @@ export function BillingScreen() {
                 isLoadingMore={isLoadingMore}
                 loadMoreError={loadMoreError}
                 showDelayedBillNote={newBillDraft.lockedState !== null}
+                listHeadingRef={billsHeadingRef}
+                isVoiding={isVoiding}
+                onRequestVoid={isManager ? handleRequestVoid : undefined}
                 resolveDoctorDisplay={resolveDoctorDisplay}
                 onLoadMore={() => void handleLoadMore()}
                 onRetryLoadMore={() => void handleLoadMore()}
@@ -1973,6 +2189,24 @@ export function BillingScreen() {
           setPendingFocusField("doctorId");
         }}
       />
+
+      {isManager ? (
+        <VoidBillDialog
+          target={voidTarget}
+          reason={voidReason}
+          reasonTouched={voidReasonTouched}
+          serverReasonError={voidServerReasonError}
+          formError={voidFormError}
+          isAmbiguous={voidIsAmbiguous}
+          isSubmitting={isVoiding}
+          reasonInputRef={voidReasonInputRef}
+          returnFocusRef={voidReturnFocusRef}
+          onReasonChange={handleVoidReasonChange}
+          onReasonBlur={() => setVoidReasonTouched(true)}
+          onClose={handleCancelVoidDialog}
+          onSubmit={() => void handleSubmitVoid()}
+        />
+      ) : null}
     </div>
   );
 }

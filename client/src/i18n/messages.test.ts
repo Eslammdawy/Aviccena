@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { mapApiErrorToMessage, messages } from "./messages";
+import {
+  extractVoidReasonFieldError,
+  mapApiErrorToMessage,
+  messages,
+} from "./messages";
 
 describe("client API error messages", () => {
   it("maps Step 4.1 and Step 4.2 transaction error codes without placeholders or leaks", () => {
@@ -244,5 +248,35 @@ describe("client API error messages", () => {
 
     // Never use the word "owed" anywhere in billing messages
     expect(JSON.stringify(messages.billing)).not.toMatch(/\bowed\b/i);
+  });
+
+  it("extracts mapped void-reason field errors from details.fieldErrors.reason without leaking raw server text", () => {
+    expect(
+      extractVoidReasonFieldError({
+        fieldErrors: {
+          reason: ["Describe the reason in words, without phone numbers"],
+        },
+      }),
+    ).toBe("Describe the reason in words, without phone numbers.");
+
+    expect(
+      extractVoidReasonFieldError({
+        fieldErrors: {
+          reason: ["Unmapped server string Secret Patient 01012345678"],
+        },
+      }),
+    ).toBe(messages.errors.VALIDATION_ERROR);
+
+    expect(
+      extractVoidReasonFieldError({
+        fieldErrors: {
+          branchId: ["Required"],
+        },
+      }),
+    ).toBeNull();
+
+    expect(extractVoidReasonFieldError(undefined)).toBeNull();
+    expect(extractVoidReasonFieldError(null)).toBeNull();
+    expect(extractVoidReasonFieldError([])).toBeNull();
   });
 });
