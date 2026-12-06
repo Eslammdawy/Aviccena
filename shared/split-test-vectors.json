@@ -1,0 +1,437 @@
+{
+  "version": 1,
+  "vectors": [
+    {
+      "name": "zero_clinic_share",
+      "note": "0% clinic share gives 0 EGP to the clinic and the full 1000 EGP to the doctor.",
+      "input": {
+        "amount": 1000,
+        "patientSource": "clinic",
+        "clinicRateBp": 0,
+        "platformRateBp": 0
+      },
+      "expected": {
+        "clinicAmount": 0,
+        "platformAmount": 0,
+        "doctorAmount": 1000,
+        "doctorRateBp": 10000
+      }
+    },
+    {
+      "name": "full_clinic_share",
+      "note": "100% clinic share gives the full 12345 EGP to the clinic and 0 EGP to the doctor.",
+      "input": {
+        "amount": 12345,
+        "patientSource": "clinic",
+        "clinicRateBp": 10000,
+        "platformRateBp": 0
+      },
+      "expected": {
+        "clinicAmount": 12345,
+        "platformAmount": 0,
+        "doctorAmount": 0,
+        "doctorRateBp": 0
+      }
+    },
+    {
+      "name": "full_vezeeta_share",
+      "note": "100% Vezeeta fee gives all 12345 EGP to Vezeeta and 0 EGP to clinic and doctor.",
+      "input": {
+        "amount": 12345,
+        "patientSource": "vezeeta",
+        "clinicRateBp": 0,
+        "platformRateBp": 10000
+      },
+      "expected": {
+        "clinicAmount": 0,
+        "platformAmount": 12345,
+        "doctorAmount": 0,
+        "doctorRateBp": 0
+      }
+    },
+    {
+      "name": "half_up_tie_1_at_50_percent",
+      "note": "1 * 50% = 0.5 rounds half-up to 1 EGP for the clinic, leaving 0 EGP for the doctor.",
+      "input": {
+        "amount": 1,
+        "patientSource": "clinic",
+        "clinicRateBp": 5000,
+        "platformRateBp": 0
+      },
+      "expected": {
+        "clinicAmount": 1,
+        "platformAmount": 0,
+        "doctorAmount": 0,
+        "doctorRateBp": 5000
+      }
+    },
+    {
+      "name": "half_up_tie_3_at_50_percent",
+      "note": "3 * 50% = 1.5 rounds half-up to 2 EGP for the clinic, leaving 1 EGP for the doctor.",
+      "input": {
+        "amount": 3,
+        "patientSource": "clinic",
+        "clinicRateBp": 5000,
+        "platformRateBp": 0
+      },
+      "expected": {
+        "clinicAmount": 2,
+        "platformAmount": 0,
+        "doctorAmount": 1,
+        "doctorRateBp": 5000
+      }
+    },
+    {
+      "name": "half_up_tie_5_at_10_percent",
+      "note": "5 * 10% = 0.5 rounds half-up to 1 EGP for the clinic, leaving 4 EGP for the doctor.",
+      "input": {
+        "amount": 5,
+        "patientSource": "clinic",
+        "clinicRateBp": 1000,
+        "platformRateBp": 0
+      },
+      "expected": {
+        "clinicAmount": 1,
+        "platformAmount": 0,
+        "doctorAmount": 4,
+        "doctorRateBp": 9000
+      }
+    },
+    {
+      "name": "half_up_tie_15_at_50_percent",
+      "note": "15 * 50% = 7.5 rounds half-up to 8 EGP for the clinic on a doctor referral, leaving 7 EGP for the doctor.",
+      "input": {
+        "amount": 15,
+        "patientSource": "doctor_referral",
+        "clinicRateBp": 5000,
+        "platformRateBp": 0
+      },
+      "expected": {
+        "clinicAmount": 8,
+        "platformAmount": 0,
+        "doctorAmount": 7,
+        "doctorRateBp": 5000
+      }
+    },
+    {
+      "name": "platform_cap_101_at_50_50",
+      "note": "At 50% clinic and 50% Vezeeta on 101 EGP, clinic rounds half-up to 51 and Vezeeta is capped at the remaining 50.",
+      "input": {
+        "amount": 101,
+        "patientSource": "vezeeta",
+        "clinicRateBp": 5000,
+        "platformRateBp": 5000
+      },
+      "expected": {
+        "clinicAmount": 51,
+        "platformAmount": 50,
+        "doctorAmount": 0,
+        "doctorRateBp": 0
+      }
+    },
+    {
+      "name": "platform_cap_1_at_50_50",
+      "note": "At 50% clinic and 50% Vezeeta on 1 EGP, clinic rounds half-up to 1 and Vezeeta is capped at 0.",
+      "input": {
+        "amount": 1,
+        "patientSource": "vezeeta",
+        "clinicRateBp": 5000,
+        "platformRateBp": 5000
+      },
+      "expected": {
+        "clinicAmount": 1,
+        "platformAmount": 0,
+        "doctorAmount": 0,
+        "doctorRateBp": 0
+      }
+    },
+    {
+      "name": "one_pound_tiny_rate_5bp",
+      "note": "1 EGP at 0.05% (5 bp) rounds down to 0 clinic share and 1 EGP to the doctor.",
+      "input": {
+        "amount": 1,
+        "patientSource": "clinic",
+        "clinicRateBp": 5,
+        "platformRateBp": 0
+      },
+      "expected": {
+        "clinicAmount": 0,
+        "platformAmount": 0,
+        "doctorAmount": 1,
+        "doctorRateBp": 9995
+      }
+    },
+    {
+      "name": "one_pound_tiny_rate_1bp",
+      "note": "1 EGP at 0.01% (1 bp) rounds down to 0 clinic share and 1 EGP to the doctor.",
+      "input": {
+        "amount": 1,
+        "patientSource": "doctor_referral",
+        "clinicRateBp": 1,
+        "platformRateBp": 0
+      },
+      "expected": {
+        "clinicAmount": 0,
+        "platformAmount": 0,
+        "doctorAmount": 1,
+        "doctorRateBp": 9999
+      }
+    },
+    {
+      "name": "vezeeta_with_clinic_exact",
+      "note": "500 EGP with 20% clinic (100) and 15% Vezeeta (75) leaves 325 EGP (65%) for the doctor.",
+      "input": {
+        "amount": 500,
+        "patientSource": "vezeeta",
+        "clinicRateBp": 2000,
+        "platformRateBp": 1500
+      },
+      "expected": {
+        "clinicAmount": 100,
+        "platformAmount": 75,
+        "doctorAmount": 325,
+        "doctorRateBp": 6500
+      }
+    },
+    {
+      "name": "vezeeta_with_clinic_fractional_bp",
+      "note": "250 EGP at 30% clinic (75) and 12.5% Vezeeta (31.25 -> 31) leaves 144 EGP for the doctor.",
+      "input": {
+        "amount": 250,
+        "patientSource": "vezeeta",
+        "clinicRateBp": 3000,
+        "platformRateBp": 1250
+      },
+      "expected": {
+        "clinicAmount": 75,
+        "platformAmount": 31,
+        "doctorAmount": 144,
+        "doctorRateBp": 5750
+      }
+    },
+    {
+      "name": "vezeeta_zero_fee_percent",
+      "note": "Vezeeta source with 0% Vezeeta fee and 25% clinic on 1000 EGP gives 250 clinic, 0 Vezeeta, 750 doctor.",
+      "input": {
+        "amount": 1000,
+        "patientSource": "vezeeta",
+        "clinicRateBp": 2500,
+        "platformRateBp": 0
+      },
+      "expected": {
+        "clinicAmount": 250,
+        "platformAmount": 0,
+        "doctorAmount": 750,
+        "doctorRateBp": 7500
+      }
+    },
+    {
+      "name": "repeating_rate_3333bp_clinic",
+      "note": "100 EGP at 33.33% (3333 bp) gives 33.33 -> 33 EGP clinic and 67 EGP doctor.",
+      "input": {
+        "amount": 100,
+        "patientSource": "clinic",
+        "clinicRateBp": 3333,
+        "platformRateBp": 0
+      },
+      "expected": {
+        "clinicAmount": 33,
+        "platformAmount": 0,
+        "doctorAmount": 67,
+        "doctorRateBp": 6667
+      }
+    },
+    {
+      "name": "tiny_rate_5bp_on_10000",
+      "note": "10,000 EGP at 0.05% (5 bp) gives exactly 5 EGP clinic and 9,995 EGP doctor.",
+      "input": {
+        "amount": 10000,
+        "patientSource": "clinic",
+        "clinicRateBp": 5,
+        "platformRateBp": 0
+      },
+      "expected": {
+        "clinicAmount": 5,
+        "platformAmount": 0,
+        "doctorAmount": 9995,
+        "doctorRateBp": 9995
+      }
+    },
+    {
+      "name": "doctor_referral_standard_split",
+      "note": "50,000 EGP doctor referral at 25% clinic gives 12,500 clinic and 37,500 doctor.",
+      "input": {
+        "amount": 50000,
+        "patientSource": "doctor_referral",
+        "clinicRateBp": 2500,
+        "platformRateBp": 0
+      },
+      "expected": {
+        "clinicAmount": 12500,
+        "platformAmount": 0,
+        "doctorAmount": 37500,
+        "doctorRateBp": 7500
+      }
+    },
+    {
+      "name": "max_default_cap_1m_vezeeta_high_rates",
+      "note": "1,000,000 EGP at 66.67% clinic and 33.33% Vezeeta splits cleanly to 666,700 and 333,300 without overflow.",
+      "input": {
+        "amount": 1000000,
+        "patientSource": "vezeeta",
+        "clinicRateBp": 6667,
+        "platformRateBp": 3333
+      },
+      "expected": {
+        "clinicAmount": 666700,
+        "platformAmount": 333300,
+        "doctorAmount": 0,
+        "doctorRateBp": 0
+      }
+    },
+    {
+      "name": "max_configurable_cap_1b_clinic_9999bp",
+      "note": "1,000,000,000 EGP at 99.99% (9999 bp) clinic gives 999,900,000 clinic and 100,000 doctor.",
+      "input": {
+        "amount": 1000000000,
+        "patientSource": "clinic",
+        "clinicRateBp": 9999,
+        "platformRateBp": 0
+      },
+      "expected": {
+        "clinicAmount": 999900000,
+        "platformAmount": 0,
+        "doctorAmount": 100000,
+        "doctorRateBp": 1
+      }
+    },
+    {
+      "name": "max_configurable_cap_1b_vezeeta_repeating",
+      "note": "1,000,000,000 EGP at 33.33% clinic and 12.34% Vezeeta splits exactly without BigInt/Number precision loss.",
+      "input": {
+        "amount": 1000000000,
+        "patientSource": "vezeeta",
+        "clinicRateBp": 3333,
+        "platformRateBp": 1234
+      },
+      "expected": {
+        "clinicAmount": 333300000,
+        "platformAmount": 123400000,
+        "doctorAmount": 543300000,
+        "doctorRateBp": 5433
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "name": "vezeeta_rate_on_clinic",
+      "note": "Non-zero platformRateBp must be rejected when patientSource is clinic.",
+      "input": {
+        "amount": 1000,
+        "patientSource": "clinic",
+        "clinicRateBp": 2000,
+        "platformRateBp": 500
+      }
+    },
+    {
+      "name": "vezeeta_rate_on_doctor_referral",
+      "note": "Non-zero platformRateBp must be rejected when patientSource is doctor_referral.",
+      "input": {
+        "amount": 1000,
+        "patientSource": "doctor_referral",
+        "clinicRateBp": 2000,
+        "platformRateBp": 1
+      }
+    },
+    {
+      "name": "combined_rates_over_10000",
+      "note": "Combined clinic and Vezeeta basis points exceeding 10000 (100%) must be rejected.",
+      "input": {
+        "amount": 1000,
+        "patientSource": "vezeeta",
+        "clinicRateBp": 6000,
+        "platformRateBp": 4001
+      }
+    },
+    {
+      "name": "non_integer_amount",
+      "note": "Decimal EGP amounts must be rejected.",
+      "input": {
+        "amount": 100.5,
+        "patientSource": "clinic",
+        "clinicRateBp": 3000,
+        "platformRateBp": 0
+      }
+    },
+    {
+      "name": "non_integer_clinic_rate",
+      "note": "Non-integer basis points must be rejected.",
+      "input": {
+        "amount": 1000,
+        "patientSource": "clinic",
+        "clinicRateBp": 25.5,
+        "platformRateBp": 0
+      }
+    },
+    {
+      "name": "non_integer_platform_rate",
+      "note": "Non-integer Vezeeta basis points must be rejected.",
+      "input": {
+        "amount": 1000,
+        "patientSource": "vezeeta",
+        "clinicRateBp": 1000,
+        "platformRateBp": 12.5
+      }
+    },
+    {
+      "name": "zero_amount",
+      "note": "Zero EGP bills are not allowed.",
+      "input": {
+        "amount": 0,
+        "patientSource": "clinic",
+        "clinicRateBp": 3000,
+        "platformRateBp": 0
+      }
+    },
+    {
+      "name": "negative_amount",
+      "note": "Negative EGP bills are not allowed.",
+      "input": {
+        "amount": -50,
+        "patientSource": "clinic",
+        "clinicRateBp": 3000,
+        "platformRateBp": 0
+      }
+    },
+    {
+      "name": "negative_clinic_rate",
+      "note": "Negative clinic basis points are not allowed.",
+      "input": {
+        "amount": 1000,
+        "patientSource": "clinic",
+        "clinicRateBp": -1,
+        "platformRateBp": 0
+      }
+    },
+    {
+      "name": "negative_platform_rate",
+      "note": "Negative Vezeeta basis points are not allowed.",
+      "input": {
+        "amount": 1000,
+        "patientSource": "vezeeta",
+        "clinicRateBp": 1000,
+        "platformRateBp": -1
+      }
+    },
+    {
+      "name": "unsafe_integer_amount",
+      "note": "Amounts above Number.MAX_SAFE_INTEGER must be rejected.",
+      "input": {
+        "amount": 9007199254740992,
+        "patientSource": "clinic",
+        "clinicRateBp": 3000,
+        "platformRateBp": 0
+      }
+    }
+  ]
+}

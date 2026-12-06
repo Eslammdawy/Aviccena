@@ -34,6 +34,7 @@ import {
 import { createOriginCheckMiddleware } from "./middleware/originCheck.js";
 import { requestLogger } from "./middleware/requestLogger.js";
 import { createAuthRouter } from "./routes/auth.js";
+import { createBillingRouter } from "./routes/billing.js";
 import { createBranchesRouter } from "./routes/branches.js";
 import { createDoctorsRouter } from "./routes/doctors.js";
 import { createReservationsRouter } from "./routes/reservations.js";
@@ -224,6 +225,12 @@ export function createApp(
   );
 
   app.use("/api/branches", createBranchesRouter());
+  app.use(
+    "/api/billing",
+    createBillingRouter({
+      maxTransactionAmountEgp,
+    }),
+  );
   app.use(
     "/api/doctors",
     createDoctorsRouter({

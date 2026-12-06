@@ -1,8 +1,55 @@
 import { apiRequest } from "./client";
 import type {
+  BillingLimits,
+  BillingLimitsResponse,
+  CreateTransactionPayload,
+  CreateTransactionResponse,
   ListTransactionsParams,
   ListTransactionsResponse,
+  Transaction,
 } from "./types";
+
+export const CREATE_TRANSACTION_TIMEOUT_MS = 30_000;
+
+export async function getBillingLimits(
+  signal?: AbortSignal,
+): Promise<BillingLimits | null> {
+  const response = await apiRequest<Partial<BillingLimitsResponse>>(
+    "/api/billing/limits",
+    {
+      method: "GET",
+      signal,
+    },
+  );
+
+  const maxAmount = response?.limits?.maxTransactionAmountEgp;
+  if (
+    typeof maxAmount !== "number" ||
+    !Number.isSafeInteger(maxAmount) ||
+    maxAmount < 1
+  ) {
+    return null;
+  }
+
+  return { maxTransactionAmountEgp: maxAmount };
+}
+
+export async function createTransactionRequest(
+  payload: CreateTransactionPayload,
+  signal?: AbortSignal,
+): Promise<Transaction> {
+  const response = await apiRequest<CreateTransactionResponse>(
+    "/api/transactions",
+    {
+      method: "POST",
+      body: payload,
+      signal,
+      scopedBranchId: payload.branchId,
+      timeoutMs: CREATE_TRANSACTION_TIMEOUT_MS,
+    },
+  );
+  return response.transaction;
+}
 
 export async function listTransactions(
   params: ListTransactionsParams,

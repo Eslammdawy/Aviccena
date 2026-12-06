@@ -204,4 +204,45 @@ describe("client API error messages", () => {
       }
     }
   });
+
+  it("maps TIMEOUT generically and builds over-cap message from details.maxAmountEgp without parsing server text or using the word owed", () => {
+    const timeoutMsg = mapApiErrorToMessage({
+      code: "TIMEOUT",
+      serverMessage: "Raw timeout 999999 EGP",
+      isNetworkError: false,
+      isTimeout: true,
+    });
+    expect(timeoutMsg).toBe(messages.errors.TIMEOUT);
+    expect(timeoutMsg).not.toContain("999999");
+
+    const overCapMsg = mapApiErrorToMessage({
+      code: "VALIDATION_ERROR",
+      serverMessage: "amount cannot exceed 999999 EGP (ignored)",
+      details: {
+        fieldErrors: {
+          amount: ["amount cannot exceed 888888 EGP"],
+        },
+        maxAmountEgp: 500_000,
+      },
+      isNetworkError: false,
+    });
+    expect(overCapMsg).toBe("Amount cannot exceed 500,000 EGP.");
+    expect(overCapMsg).not.toContain("999999");
+    expect(overCapMsg).not.toContain("888888");
+
+    // Non-positive or non-integer maxAmountEgp in details is ignored safely
+    for (const badMax of [0, -100, 12.5, "500000", null]) {
+      expect(
+        mapApiErrorToMessage({
+          code: "VALIDATION_ERROR",
+          serverMessage: "Request validation failed",
+          details: { maxAmountEgp: badMax },
+          isNetworkError: false,
+        }),
+      ).toBe(messages.errors.VALIDATION_ERROR);
+    }
+
+    // Never use the word "owed" anywhere in billing messages
+    expect(JSON.stringify(messages.billing)).not.toMatch(/\bowed\b/i);
+  });
 });

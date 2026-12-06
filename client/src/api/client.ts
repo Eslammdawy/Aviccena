@@ -8,6 +8,7 @@ export interface ApiErrorOptions {
   retryAfterSeconds?: number;
   details?: unknown;
   isNetworkError?: boolean;
+  isTimeout?: boolean;
   isAborted?: boolean;
 }
 
@@ -18,6 +19,7 @@ export class ApiError extends Error implements ApiErrorInfo {
   readonly retryAfterSeconds?: number;
   readonly details?: unknown;
   readonly isNetworkError: boolean;
+  readonly isTimeout: boolean;
   readonly isAborted: boolean;
 
   constructor(options: ApiErrorOptions) {
@@ -29,8 +31,20 @@ export class ApiError extends Error implements ApiErrorInfo {
     this.retryAfterSeconds = options.retryAfterSeconds;
     this.details = options.details;
     this.isNetworkError = options.isNetworkError === true;
+    this.isTimeout = options.isTimeout === true;
     this.isAborted = options.isAborted === true;
   }
+}
+
+export function isAmbiguousTransactionError(err: unknown): boolean {
+  return (
+    err instanceof ApiError &&
+    !err.isAborted &&
+    (err.isNetworkError ||
+      err.isTimeout ||
+      err.status === 408 ||
+      err.status >= 500)
+  );
 }
 
 export interface ApiAuthHandlers {
@@ -74,6 +88,11 @@ export interface ApiRequestOptions {
    * responses can trigger branch access refresh.
    */
   scopedBranchId?: number;
+  /**
+   * Optional client-side timeout in milliseconds. When reached, the request is
+   * aborted and throws `ApiError` with `code: "TIMEOUT"` and `isTimeout: true`.
+   */
+  timeoutMs?: number;
 }
 
 function parseRetryAfterSeconds(headerValue: string | null): number | undefined {
@@ -114,6 +133,22 @@ export async function apiRequest<T>(
     } else {
       externalSignal.addEventListener("abort", onExternalAbort, { once: true });
     }
+  }
+
+  let timedOut = false;
+  let timeoutId: ReturnType<typeof setTimeout> | null = null;
+
+  if (
+    typeof options.timeoutMs === "number" &&
+    Number.isFinite(options.timeoutMs) &&
+    options.timeoutMs > 0
+  ) {
+    timeoutId = setTimeout(() => {
+      if (!externalSignal?.aborted) {
+        timedOut = true;
+        requestController.abort();
+      }
+    }, options.timeoutMs);
   }
 
   try {
@@ -193,6 +228,17 @@ export async function apiRequest<T>(
       throw err;
     }
 
+    if (timedOut) {
+      throw new ApiError({
+        status: 0,
+        code: "TIMEOUT",
+        serverMessage: "Request timed out",
+        isTimeout: true,
+        isAborted: false,
+        isNetworkError: false,
+      });
+    }
+
     if (isAbortLikeError(err, requestController.signal)) {
       throw new ApiError({
         status: 0,
@@ -209,6 +255,10 @@ export async function apiRequest<T>(
       isNetworkError: true,
     });
   } finally {
+    if (timeoutId !== null) {
+      clearTimeout(timeoutId);
+      timeoutId = null;
+    }
     activeRequestControllers.delete(requestController);
     if (externalSignal) {
       externalSignal.removeEventListener("abort", onExternalAbort);

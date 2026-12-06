@@ -844,6 +844,42 @@ describe("POST /api/transactions bill-creation API", () => {
     expect(auditCountAfter).toBe(auditCountBefore + 1);
   });
 
+  it("includes structured details.maxAmountEgp on over-cap amount errors without echoing the submitted amount", async () => {
+    const customCap = 500_000;
+    const submittedAmount = 1_234_567;
+    const { baseUrl, seed } = await setupAppFixture({
+      maxTransactionAmountEgp: customCap,
+    });
+    const recCookie = await loginAs(baseUrl, "rec_b1", "RecPass!123");
+
+    const res = await apiJson<ErrorResponseBody>(
+      baseUrl,
+      "POST",
+      "/api/transactions",
+      recCookie,
+      {
+        branchId: seed.branch1Id,
+        idempotencyKey: crypto.randomUUID(),
+        doctorId: seed.docB1ActiveId,
+        amount: submittedAmount,
+        patientSource: "clinic",
+        clinicRateBp: 3000,
+        paymentMethod: "cash",
+      },
+    );
+
+    expect(res.status).toBe(400);
+    expect(res.body.error.code).toBe("VALIDATION_ERROR");
+    expect(res.body.error.details?.maxAmountEgp).toBe(customCap);
+    const fieldErrors = res.body.error.details?.fieldErrors as
+      | Record<string, string[]>
+      | undefined;
+    expect(fieldErrors?.amount?.length).toBeGreaterThan(0);
+    const serialized = JSON.stringify(res.body);
+    expect(serialized).not.toContain(String(submittedAmount));
+    expect(serialized).not.toContain("1,234,567");
+  });
+
   it("enforces exact 18-key response contract for reservation-linked and walk-in bills without leaking sensitive fields", async () => {
     const { baseUrl, seed, db } = await setupAppFixture();
     const recCookie = await loginAs(baseUrl, "rec_b1", "RecPass!123");

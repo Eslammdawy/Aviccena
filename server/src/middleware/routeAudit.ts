@@ -13,6 +13,7 @@ export const NON_BRANCH_API_ROUTES: readonly RouteSignature[] = [
   { method: "GET", path: "/api/auth/me" },
   { method: "POST", path: "/api/auth/change-password" },
   { method: "GET", path: "/api/branches" },
+  { method: "GET", path: "/api/billing/limits" },
   { method: "GET", path: "/api/users" },
   { method: "GET", path: "/api/users/:id" },
   { method: "POST", path: "/api/users" },

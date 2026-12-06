@@ -627,6 +627,26 @@ export function createTransactionsRouter(deps: TransactionsRouterDeps): Router {
 
         const parsedBody = requestSchema.safeParse(req.body);
         if (!parsedBody.success) {
+          const hasAmountTooBigError = parsedBody.error.issues.some(
+            (issue) =>
+              issue.path.length === 1 &&
+              issue.path[0] === "amount" &&
+              issue.code === "too_big",
+          );
+          if (hasAmountTooBigError) {
+            next(
+              new AppError(
+                400,
+                "VALIDATION_ERROR",
+                "Request validation failed",
+                {
+                  ...parsedBody.error.flatten(),
+                  maxAmountEgp: maxTransactionAmountEgp,
+                },
+              ),
+            );
+            return;
+          }
           next(parsedBody.error);
           return;
         }

@@ -350,6 +350,17 @@ describe("RTL readiness, mixed Arabic/English display, and static client safety 
     expect(billsTable.textContent).toContain("1,250 EGP");
     expect(screen.getByText("14:25")).toHaveAttribute("dir", "ltr");
     expect(screen.getByText("15:10")).toHaveAttribute("dir", "ltr");
+
+    // New bill card renders cleanly in RTL with dir="ltr" numeric inputs
+    const newBillSection = screen.getByRole("region", {
+      name: messages.billing.newBill.heading,
+    });
+    expect(
+      newBillSection.querySelector("#new-bill-amount"),
+    ).toHaveAttribute("dir", "ltr");
+    expect(
+      newBillSection.querySelector("#new-bill-clinic-percent"),
+    ).toHaveAttribute("dir", "ltr");
   });
 
   it("contains zero forbidden physical-direction Tailwind classes, test imports, or browser storage calls in production client code", () => {

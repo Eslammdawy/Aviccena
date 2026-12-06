@@ -21,6 +21,7 @@ export interface BillsListProps {
   isReloading: boolean;
   isLoadingMore: boolean;
   loadMoreError: string | null;
+  showDelayedBillNote?: boolean;
   resolveDoctorDisplay: (doctorId: number) => DoctorDisplayInfo;
   onLoadMore: () => void;
   onRetryLoadMore: () => void;
@@ -42,6 +43,7 @@ export function BillsList({
   isReloading,
   isLoadingMore,
   loadMoreError,
+  showDelayedBillNote = false,
   resolveDoctorDisplay,
   onLoadMore,
   onRetryLoadMore,
@@ -56,12 +58,22 @@ export function BillsList({
         isReloading && transactions.length > 0 ? "opacity-60" : ""
       }`}
     >
-      <h3
-        id="billing-list-heading"
-        className="text-base font-semibold text-slate-900"
-      >
-        {messages.billing.list.heading}
-      </h3>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3
+          id="billing-list-heading"
+          className="text-base font-semibold text-slate-900"
+        >
+          {messages.billing.list.heading}
+        </h3>
+        {showDelayedBillNote ? (
+          <p
+            data-testid="delayed-bill-note"
+            className="text-xs font-medium text-amber-900"
+          >
+            {messages.billing.newBill.ambiguous.delayedAppearanceNote}
+          </p>
+        ) : null}
+      </div>
 
       {transactions.length === 0 ? (
         <p className="mt-4 py-6 text-center text-sm text-slate-600">

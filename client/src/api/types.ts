@@ -187,6 +187,27 @@ export interface CreateTransactionResponse {
   transaction: Transaction;
 }
 
+export interface CreateTransactionPayload {
+  branchId: number;
+  idempotencyKey: string;
+  doctorId: number;
+  reservationId: number | null;
+  amount: number;
+  patientSource: PatientSource;
+  clinicRateBp: number;
+  platformRateBp: number;
+  paymentMethod: PaymentMethod;
+  confirmDuplicate?: boolean;
+}
+
+export interface BillingLimits {
+  maxTransactionAmountEgp: number;
+}
+
+export interface BillingLimitsResponse {
+  limits: BillingLimits;
+}
+
 export interface VoidedTransaction {
   id: number;
   reference: string;

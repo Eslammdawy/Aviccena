@@ -4,6 +4,7 @@ export interface ApiErrorInfo {
   retryAfterSeconds?: number;
   details?: unknown;
   isNetworkError: boolean;
+  isTimeout?: boolean;
 }
 
 const VALIDATION_MESSAGE_MAP: Readonly<Record<string, string>> = {
@@ -116,6 +117,28 @@ const VALIDATION_MESSAGE_MAP: Readonly<Record<string, string>> = {
     "Enter a valid 24-hour time (HH:MM).",
   "Selected doctor does not match the reservation":
     "Selected doctor does not match the reservation.",
+  "reservationId must be an integer": "Select a valid booking.",
+  "reservationId must be a positive integer": "Select a valid booking.",
+  "reservationId must be a safe integer": "Select a valid booking.",
+  "amount must be a whole number of EGP":
+    "Decimals are not allowed. Enter whole EGP only.",
+  "amount must be a positive whole number of EGP":
+    "Amount must be greater than 0 EGP.",
+  "amount must be a safe integer": "Enter a valid whole EGP amount.",
+  "clinicRateBp must be an integer":
+    "Enter a valid clinic percentage with up to 2 decimal places.",
+  "clinicRateBp must be between 0 and 10000":
+    "Clinic percentage must be between 0 and 100.",
+  "platformRateBp must be an integer":
+    "Enter a valid Vezeeta percentage with up to 2 decimal places.",
+  "platformRateBp must be between 0 and 10000":
+    "Vezeeta percentage must be between 0 and 100.",
+  "platformRateBp must be 0 unless patientSource is vezeeta":
+    "Vezeeta fee applies only when Patient source is Vezeeta.",
+  "Combined clinicRateBp and platformRateBp cannot exceed 10000":
+    "Clinic % plus Vezeeta fee % cannot exceed 100%.",
+  "confirmDuplicate cannot be true without a reservationId":
+    "Duplicate confirmation applies only to a linked booking.",
   "Void reason is required": "Void reason is required.",
   "Void reason must be a string": "Void reason must be text.",
   "Void reason contains invalid Unicode characters":
@@ -489,6 +512,7 @@ export const messages = {
       refreshing: "Refreshing...",
       loadMore: "Load more",
       loadingMore: "Loading more...",
+      clearFilters: "Clear filters",
     },
     filters: {
       dateLabel: "Business date",
@@ -599,6 +623,150 @@ export const messages = {
       insurance: "Insurance",
       bank_transfer: "Bank transfer",
     },
+    newBill: {
+      heading: "New bill",
+      recordedForTodayPrefix: "This bill will be recorded for today,",
+      viewingOtherDateNotice: (date: string) =>
+        `You are viewing ${date}. New bills are always recorded for today.`,
+      rangeModeNote:
+        "New bills can only be created for today in single-day mode.",
+      returnToSingleDay: "Return to single-day mode",
+      dateChangedNotice:
+        "The Cairo date changed. The draft was cleared and a new bill was started.",
+      fields: {
+        doctor: "Doctor",
+        selectDoctorPlaceholder: "Select an active doctor",
+        noActiveDoctors:
+          "No active doctors in this branch yet. Add a doctor on the Reception screen.",
+        bookingLegend: "Booking (optional)",
+        walkInOption: "Walk-in (no booking)",
+        loadingBookings: "Loading today's bookings...",
+        bookingsLoadError: "Unable to load today's bookings.",
+        noBookingsForDoctor: "No bookings today for this doctor.",
+        billedTag: "Billed",
+        amount: "Amount (EGP)",
+        amountPlaceholder: "Whole EGP (e.g. 250)",
+        patientSourceLegend: "Patient source",
+        clinicPercent: "Clinic percentage (%)",
+        clinicPercentPlaceholder: "0 to 100 (up to 2 decimals)",
+        vezeetaPercent: "Vezeeta fee %",
+        vezeetaPercentPlaceholder: "0 to 100 (up to 2 decimals)",
+        paymentMethodLegend: "Payment method",
+      },
+      preview: {
+        label: "Preview: the server calculates the final amounts",
+        amountLabel: "Bill amount",
+        clinicLabel: "Clinic share",
+        vezeetaLabel: "Vezeeta fee",
+        doctorLabel: "Doctor share",
+        placeholder: "—",
+      },
+      buttons: {
+        saveBill: "Save bill",
+        savingBill: "Saving...",
+        clearForm: "Clear form",
+        retry: "Retry",
+        discardAndStartNew: "Discard and start a new bill",
+        startNewBill: "Start a new bill",
+      },
+      missingFieldsPrefix: "Complete required fields before saving:",
+      fieldNames: {
+        doctor: "Doctor",
+        amount: "Amount",
+        patientSource: "Patient source",
+        clinicPercent: "Clinic percentage",
+        vezeetaPercent: "Vezeeta fee %",
+        paymentMethod: "Payment method",
+      },
+      validation: {
+        doctorRequired: "Select an active doctor.",
+        amountRequired: "Enter the bill amount in whole EGP.",
+        amountInvalidFormat:
+          "Enter whole EGP digits only (no commas, spaces, currency text, signs, or decimals).",
+        amountDecimalsRejected:
+          "Decimals are not allowed. Enter whole EGP only.",
+        amountMustBePositive: "Amount must be greater than 0 EGP.",
+        amountExceedsMax: (formattedMax: string) =>
+          `Amount cannot exceed ${formattedMax}.`,
+        patientSourceRequired: "Select a patient source.",
+        clinicPercentRequired: "Enter the clinic percentage.",
+        percentInvalidFormat:
+          "Enter a percentage from 0 to 100 with up to 2 decimal places.",
+        percentTooManyDecimals:
+          "Use at most 2 decimal places for percentages.",
+        percentOutOfRange: "Percentage must be between 0 and 100.",
+        combinedPercentExceeds100:
+          "Clinic % plus Vezeeta fee % cannot exceed 100%.",
+        paymentMethodRequired: "Select a payment method.",
+        doctorMismatch: "Selected doctor does not match the reservation.",
+        doctorInactiveBilling:
+          "The selected doctor is inactive and cannot accept walk-in bills. Please choose an active doctor.",
+      },
+      confirmDialog: {
+        title: "Confirm bill details",
+        doctorLabel: "Doctor",
+        bookingLabel: "Booking",
+        walkInValue: "Walk-in (no booking)",
+        linkedBookingPrefix: "Linked booking",
+        amountLabel: "Amount",
+        patientSourceLabel: "Patient source",
+        paymentMethodLabel: "Payment method",
+        clinicShareLabel: "Clinic share",
+        vezeetaShareLabel: "Vezeeta fee",
+        doctorShareLabel: "Doctor share",
+        backButton: "Back",
+        confirmButton: "Confirm and save",
+        submittingButton: "Saving...",
+      },
+      duplicateDialog: {
+        title: "Visit already has an active bill",
+        messageWithCount: (count: number) =>
+          count === 1
+            ? "This visit already has 1 active bill. Add another?"
+            : `This visit already has ${count} active bills. Add another?`,
+        messageFallback:
+          "This visit already has an active bill. Add another?",
+        cancelButton: "Cancel",
+        confirmButton: "Add another bill",
+        submittingButton: "Saving...",
+      },
+      clearDialog: {
+        title: "Clear form",
+        message: "Clear the entered bill details and start a new bill?",
+        keepButton: "Keep editing",
+        confirmButton: "Clear form",
+      },
+      discardDialog: {
+        title: "Discard unconfirmed bill",
+        message:
+          "The earlier bill may already have been saved on the server. Check the bills list before discarding this form and starting a new bill.",
+        keepButton: "Keep locked",
+        confirmButton: "Discard and start a new bill",
+      },
+      ambiguous: {
+        bannerTitle: "We could not confirm whether the bill was saved.",
+        bannerGuidance:
+          "Retrying with the same details is safe and will not create a duplicate. Check the bills list before discarding.",
+        delayedAppearanceNote: "A bill may take a moment to appear.",
+        matchingBillHint:
+          "A matching bill appears in the list. Retrying is safe and will not create a duplicate.",
+        startedOnEarlierDayNote:
+          "This locked bill was started on an earlier Cairo day. Retrying will still safely replay the original bill if it was saved.",
+      },
+      notices: {
+        billSavedTitle: "Bill saved.",
+        referenceLabel: "Reference",
+        amountLabel: "Amount",
+        clinicLabel: "Clinic",
+        vezeetaLabel: "Vezeeta",
+        doctorLabel: "Doctor",
+        billSavedAnnouncement: (reference: string, formattedAmount: string) =>
+          `Bill ${reference} saved for ${formattedAmount}.`,
+        switchedToTodayAndClearedFilters:
+          "Showing today's bills. Filters that would hide this bill were cleared.",
+        switchedToToday: "Showing today's bills.",
+      },
+    },
   },
   errors: {
     INVALID_CREDENTIALS: "Invalid username or password.",
@@ -667,6 +835,8 @@ export const messages = {
     INTERNAL_ERROR: "An unexpected server error occurred. Please try again.",
     NETWORK_ERROR:
       "Unable to reach the server. Check your connection and try again.",
+    TIMEOUT:
+      "The request timed out. Please check whether the bill was saved before trying again.",
     UNKNOWN_ERROR: "Something went wrong. Please try again.",
   },
 } as const;
@@ -682,6 +852,24 @@ export function extractExistingTransactionCount(
   return typeof raw === "number" && Number.isSafeInteger(raw) && raw > 0
     ? raw
     : null;
+}
+
+export function extractMaxAmountEgp(details: unknown): number | null {
+  if (typeof details !== "object" || details === null || Array.isArray(details)) {
+    return null;
+  }
+  const raw = (details as { maxAmountEgp?: unknown }).maxAmountEgp;
+  return typeof raw === "number" && Number.isSafeInteger(raw) && raw > 0
+    ? raw
+    : null;
+}
+
+const egpLimitFormatter = new Intl.NumberFormat("en-US", {
+  maximumFractionDigits: 0,
+});
+
+function formatMaxEgpForMessage(maxAmount: number): string {
+  return `${egpLimitFormatter.format(maxAmount)} EGP`;
 }
 
 function mapFieldValidationMessage(details: unknown): string | null {
@@ -715,6 +903,9 @@ function mapFieldValidationMessage(details: unknown): string | null {
 }
 
 export function mapApiErrorToMessage(error: ApiErrorInfo): string {
+  if (error.isTimeout || error.code === "TIMEOUT") {
+    return messages.errors.TIMEOUT;
+  }
   if (error.isNetworkError || error.code === "NETWORK_ERROR") {
     return messages.errors.NETWORK_ERROR;
   }
@@ -796,6 +987,12 @@ export function mapApiErrorToMessage(error: ApiErrorInfo): string {
     case "INVALID_ORIGIN":
       return messages.errors.INVALID_ORIGIN;
     case "VALIDATION_ERROR": {
+      const maxAmountEgp = extractMaxAmountEgp(error.details);
+      if (maxAmountEgp !== null) {
+        return messages.billing.newBill.validation.amountExceedsMax(
+          formatMaxEgpForMessage(maxAmountEgp),
+        );
+      }
       const mapped = Object.prototype.hasOwnProperty.call(
         VALIDATION_MESSAGE_MAP,
         error.serverMessage,

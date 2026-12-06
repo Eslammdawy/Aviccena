@@ -15,6 +15,7 @@ export interface BillingSummaryPanelProps {
   loadedMode: BillingDateMode;
   isReloading: boolean;
   isOutOfDate: boolean;
+  onClearFilters?: () => void;
 }
 
 export function BillingSummaryPanel({
@@ -22,6 +23,7 @@ export function BillingSummaryPanel({
   loadedMode,
   isReloading,
   isOutOfDate,
+  onClearFilters,
 }: BillingSummaryPanelProps) {
   const isFiltered =
     summary.appliedFilters.doctorId !== null ||
@@ -75,9 +77,20 @@ export function BillingSummaryPanel({
             {summaryHeading}
           </h3>
           {isFiltered ? (
-            <span className="inline-flex items-center rounded-full border border-amber-300 bg-amber-50 px-2.5 py-0.5 text-xs font-medium text-amber-950">
-              {messages.billing.summary.filteredViewLabel}
-            </span>
+            <>
+              <span className="inline-flex items-center rounded-full border border-amber-300 bg-amber-50 px-2.5 py-0.5 text-xs font-medium text-amber-950">
+                {messages.billing.summary.filteredViewLabel}
+              </span>
+              {onClearFilters ? (
+                <button
+                  type="button"
+                  onClick={onClearFilters}
+                  className="rounded-lg border border-amber-300 bg-white px-2.5 py-0.5 text-xs font-medium text-amber-950 hover:bg-amber-100"
+                >
+                  {messages.billing.buttons.clearFilters}
+                </button>
+              ) : null}
+            </>
           ) : null}
         </div>
 
