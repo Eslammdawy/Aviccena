@@ -37,6 +37,7 @@ import { createAuthRouter } from "./routes/auth.js";
 import { createBillingRouter } from "./routes/billing.js";
 import { createBranchesRouter } from "./routes/branches.js";
 import { createDoctorsRouter } from "./routes/doctors.js";
+import { createPayoutsRouter } from "./routes/payouts.js";
 import { createReservationsRouter } from "./routes/reservations.js";
 import { createTransactionsRouter } from "./routes/transactions.js";
 import { createUsersRouter } from "./routes/users.js";
@@ -251,6 +252,17 @@ export function createApp(
   app.use(
     "/api/transactions",
     createTransactionsRouter({
+      db,
+      now,
+      auditWriter: options.auditWriter,
+      logWarn: options.logWarn,
+      maxTransactionAmountEgp,
+      receptionistHistoryDays,
+    }),
+  );
+  app.use(
+    "/api/payouts",
+    createPayoutsRouter({
       db,
       now,
       auditWriter: options.auditWriter,

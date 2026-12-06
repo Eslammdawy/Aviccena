@@ -365,6 +365,7 @@ describe("BranchSelector and branch-scoped workspace isolation", () => {
 
     let branchFetchCount = 0;
     const nonBranchCodes = [
+      "MANAGER_ONLY",
       "DATE_OUT_OF_WINDOW",
       "MANAGER_ONLY_OPTION",
       "STATUS_CHANGE_MANAGER_ONLY",

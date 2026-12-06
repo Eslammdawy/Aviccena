@@ -4,6 +4,7 @@ import {
   branchIdNumberSchema,
   patientSourceSchema,
   paymentMethodSchema,
+  payoutMethodSchema,
   reservationStatusSchema,
 } from "../schemas/domain.js";
 import { formatCairoIsoTimestamp } from "../utils/time.js";
@@ -184,6 +185,19 @@ const transactionVoidedDetailsSchema = z
   })
   .strict();
 
+const payoutCreatedDetailsSchema = z
+  .object({
+    branchId: branchIdNumberSchema,
+    method: payoutMethodSchema,
+  })
+  .strict();
+
+const payoutReversedDetailsSchema = z
+  .object({
+    branchId: branchIdNumberSchema,
+  })
+  .strict();
+
 const AUDIT_ACTION_SPECS = {
   "user.created": {
     entity: "user",
@@ -272,6 +286,14 @@ const AUDIT_ACTION_SPECS = {
   "transaction.voided": {
     entity: "transaction",
     detailsSchema: transactionVoidedDetailsSchema,
+  },
+  "payout.created": {
+    entity: "payout",
+    detailsSchema: payoutCreatedDetailsSchema,
+  },
+  "payout.reversed": {
+    entity: "payout",
+    detailsSchema: payoutReversedDetailsSchema,
   },
 } as const;
 

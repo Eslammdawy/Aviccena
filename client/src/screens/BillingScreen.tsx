@@ -165,7 +165,7 @@ function linkAbortSignals(
 }
 
 export function BillingScreen() {
-  const { user } = useAuth();
+  const { user, checkSessionNow } = useAuth();
   const { branchId, registerCleanup, runScopedRequest } = useWorkspaceData();
 
   const todayCairo = useMemo(() => getCairoTodayDate(), []);
@@ -1830,6 +1830,19 @@ export function BillingScreen() {
           setNoticeMessage(msg);
           setLiveAnnouncement(msg);
           setReloadNonce((n) => n + 1);
+          return;
+        }
+
+        if (err.code === "MANAGER_ONLY") {
+          const msg = mapApiErrorToMessage(err);
+          closeVoidDialogAndFocusHeading();
+          preserveNoticeOnNextReloadRef.current = true;
+          setNoticeMessage(msg);
+          setLiveAnnouncement(msg);
+          await checkSessionNow();
+          if (!requestController.signal.aborted) {
+            setReloadNonce((n) => n + 1);
+          }
           return;
         }
 

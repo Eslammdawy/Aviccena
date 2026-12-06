@@ -79,7 +79,12 @@ export const paymentMethodSchema = z.enum([
   "insurance",
   "bank_transfer",
 ]);
-export const counterEntitySchema = z.enum(["reservation", "transaction"]);
+export const payoutMethodSchema = z.enum(["cash", "bank_transfer"]);
+export const counterEntitySchema = z.enum([
+  "reservation",
+  "transaction",
+  "payout",
+]);
 
 const STRICT_POSITIVE_INT_STRING_REGEX = /^[1-9]\d*$/;
 const CONTROL_CHAR_REGEX = /\p{Cc}/u;

@@ -16,7 +16,10 @@ import {
   requireRecordBranchAccess,
   requireRole,
 } from "./auth.js";
-import { findUnprotectedBranchRoutes } from "./routeAudit.js";
+import {
+  findBranchScopedManagerRoutes,
+  findUnprotectedBranchRoutes,
+} from "./routeAudit.js";
 
 const ALLOWED_ORIGIN = "http://localhost:5173";
 
@@ -1229,6 +1232,136 @@ describe("Step 2.3 authorization, must_change_password, role, branch, and cross-
       expect(line).not.toContain("rec_one");
       expect(line).not.toContain("rec_temp");
       expect(line).not.toContain("avicenna_session");
+    }
+  });
+
+  it("enforces 403 MANAGER_ONLY on every branch-scoped manager-only route except the explicit temporary doctor exception", async () => {
+    const nowMs = Date.parse("2026-12-06T10:00:00Z");
+    const { db, seeded } = setupTestDb(nowMs);
+    const { app, srv } = await bootApp(db, {
+      enableRequestLogging: false,
+      now: () => new Date(nowMs),
+    });
+    const recOne = await loginAs(srv.baseUrl, "rec_one", "ReceptionPass123!");
+    const recMulti = await loginAs(srv.baseUrl, "rec_multi", "ReceptionPass123!");
+    const mgr = await loginAs(srv.baseUrl, "mgr_null", "ManagerPass123!");
+
+    const nowIso = formatCairoIsoTimestamp(new Date(nowMs));
+    const todayCairo = nowIso.slice(0, 10);
+
+    // Seed a transaction and a payout in branch 1 so real HTTP requests target valid records
+    const txId = Number(
+      db
+        .prepare(
+          `INSERT INTO transactions (
+             reference, idempotency_key, branch_id, reservation_id, doctor_id, business_date,
+             amount, patient_source, clinic_rate_bp, platform_rate_bp, doctor_rate_bp,
+             clinic_amount, platform_amount, doctor_amount, payment_method, created_by, created_at
+           ) VALUES ('BR1-INV-2026-0001', '77777777-7777-4777-8777-777777777771', ?, NULL, ?, ?, 500, 'clinic', 2000, 0, 8000, 100, 0, 400, 'cash', ?, ?)`,
+        )
+        .run(seeded.branch1Id, seeded.doctorB1Id, todayCairo, seeded.recOneId, nowIso)
+        .lastInsertRowid,
+    );
+    const payoutId = Number(
+      db
+        .prepare(
+          `INSERT INTO doctor_payouts (
+             reference, idempotency_key, branch_id, doctor_id, for_date,
+             amount, method, created_by, created_at
+           ) VALUES ('BR1-PAY-2026-0001', '77777777-7777-4777-8777-777777777772', ?, ?, ?, 100, 'cash', ?, ?)`,
+        )
+        .run(seeded.branch1Id, seeded.doctorB1Id, todayCairo, seeded.recOneId, nowIso)
+        .lastInsertRowid,
+    );
+
+    const discovered = findBranchScopedManagerRoutes(app);
+    expect(discovered.length).toBeGreaterThanOrEqual(3);
+
+    const EXCEPTIONS = [
+      // TODO: switch to MANAGER_ONLY when the doctor-management screen calls it with a branch
+      "PATCH /api/doctors/:id",
+    ] as const;
+
+    expect(EXCEPTIONS).toEqual(["PATCH /api/doctors/:id"]);
+
+    const discoveredSignatures = discovered.map((r) => `${r.method} ${r.path}`);
+    for (const exceptionSig of EXCEPTIONS) {
+      expect(discoveredSignatures).toContain(exceptionSig);
+    }
+
+    const samplePayloadByRoute: Record<
+      string,
+      { urlPath: string; body: Record<string, unknown> }
+    > = {
+      "POST /api/transactions/:id/void": {
+        urlPath: `/api/transactions/${txId}/void`,
+        body: { branchId: seeded.branch1Id, reason: "Structural check void" },
+      },
+      "POST /api/payouts/:id/reverse": {
+        urlPath: `/api/payouts/${payoutId}/reverse`,
+        body: { branchId: seeded.branch1Id, reason: "Structural check reverse" },
+      },
+    };
+
+    for (const route of discovered) {
+      const signature = `${route.method} ${route.path}`;
+      if ((EXCEPTIONS as readonly string[]).includes(signature)) {
+        continue;
+      }
+
+      expect(
+        route.denialCode,
+        `Branch-scoped manager-only route ${signature} must use MANAGER_ONLY instead of FORBIDDEN`,
+      ).toBe("MANAGER_ONLY");
+
+      const sample = samplePayloadByRoute[signature];
+      if (!sample) {
+        throw new Error(
+          `Missing sample HTTP request in structural test for branch-scoped manager route: ${signature}`,
+        );
+      }
+
+      // Authenticated receptionist gets 403 MANAGER_ONLY
+      const recRes = await fetch(`${srv.baseUrl}${sample.urlPath}`, {
+        method: route.method,
+        headers: {
+          "Content-Type": "application/json",
+          Origin: ALLOWED_ORIGIN,
+          cookie: recOne.cookie,
+        },
+        body: JSON.stringify(sample.body),
+      });
+      expect(recRes.status, `Expected 403 for receptionist on ${signature}`).toBe(403);
+      const recJson = (await recRes.json()) as { error: { code: string } };
+      expect(recJson.error.code, `Expected MANAGER_ONLY for ${signature}`).toBe(
+        "MANAGER_ONLY",
+      );
+
+      // Even multi-branch receptionist gets 403 MANAGER_ONLY
+      const multiRes = await fetch(`${srv.baseUrl}${sample.urlPath}`, {
+        method: route.method,
+        headers: {
+          "Content-Type": "application/json",
+          Origin: ALLOWED_ORIGIN,
+          cookie: recMulti.cookie,
+        },
+        body: JSON.stringify(sample.body),
+      });
+      expect(multiRes.status).toBe(403);
+      const multiJson = (await multiRes.json()) as { error: { code: string } };
+      expect(multiJson.error.code).toBe("MANAGER_ONLY");
+
+      // Manager succeeds (not blocked by role middleware)
+      const mgrRes = await fetch(`${srv.baseUrl}${sample.urlPath}`, {
+        method: route.method,
+        headers: {
+          "Content-Type": "application/json",
+          Origin: ALLOWED_ORIGIN,
+          cookie: mgr.cookie,
+        },
+        body: JSON.stringify(sample.body),
+      });
+      expect(mgrRes.status).toBe(200);
     }
   });
 });

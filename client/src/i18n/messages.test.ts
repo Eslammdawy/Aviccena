@@ -279,4 +279,91 @@ describe("client API error messages", () => {
     expect(extractVoidReasonFieldError(null)).toBeNull();
     expect(extractVoidReasonFieldError([])).toBeNull();
   });
+
+  it("maps MANAGER_ONLY, PAYOUT_ALREADY_REVERSED, PAYOUT_CLOCK_CONFLICT, and PAYOUT_EXCEEDS_BALANCE safely without leaks or the word owed", () => {
+    expect(
+      mapApiErrorToMessage({
+        code: "MANAGER_ONLY",
+        serverMessage: "Raw role message mentioning branch 9",
+        isNetworkError: false,
+      }),
+    ).toBe("Only a manager can do this.");
+
+    expect(
+      mapApiErrorToMessage({
+        code: "PAYOUT_ALREADY_REVERSED",
+        serverMessage: "BR1-PAY-2026-0001 Dr. Salma",
+        isNetworkError: false,
+      }),
+    ).toBe("This payout has already been reversed.");
+
+    const clockMsg = mapApiErrorToMessage({
+      code: "PAYOUT_CLOCK_CONFLICT",
+      serverMessage: "reversed_at earlier than created_at",
+      isNetworkError: false,
+    });
+    expect(clockMsg).toBe(
+      "The payout could not be reversed right now. Please try again in a moment.",
+    );
+    expect(clockMsg).not.toContain("reversed_at");
+
+    // Positive safe integer -> formatted with commas using formatEgp
+    const posMsg = mapApiErrorToMessage({
+      code: "PAYOUT_EXCEEDS_BALANCE",
+      serverMessage:
+        "Reworded server text Dr. Salma submitted 9999 BR1-PAY-2026-0001",
+      details: {
+        outstandingAmount: 1250,
+        doctorName: "Dr. Salma",
+        submittedAmount: 9999,
+        reference: "BR1-PAY-2026-0001",
+      },
+      isNetworkError: false,
+    });
+    expect(posMsg).toBe(
+      "That is more than the outstanding balance. At most 1,250 EGP can be paid for this doctor and date.",
+    );
+    expect(posMsg).not.toContain("Dr. Salma");
+    expect(posMsg).not.toContain("9999");
+    expect(posMsg).not.toContain("BR1-PAY-");
+    expect(posMsg.toLowerCase()).not.toContain("owed");
+
+    // Zero or negative -> neutral none-outstanding message, never shows minus sign or "owed"
+    for (const nonPositive of [0, -1, -500]) {
+      const msg = mapApiErrorToMessage({
+        code: "PAYOUT_EXCEEDS_BALANCE",
+        serverMessage: "ignored negative owed text",
+        details: { outstandingAmount: nonPositive },
+        isNetworkError: false,
+      });
+      expect(msg).toBe("Nothing is outstanding for this doctor on this date.");
+      expect(msg).not.toContain("-");
+      expect(msg.toLowerCase()).not.toContain("owed");
+    }
+
+    // Missing, malformed, string, decimal, NaN, or unsafe integer -> generic static message
+    for (const badDetails of [
+      undefined,
+      null,
+      [],
+      "100",
+      {},
+      { outstandingAmount: "1250" },
+      { outstandingAmount: 12.5 },
+      { outstandingAmount: Number.NaN },
+      { outstandingAmount: Number.POSITIVE_INFINITY },
+      { outstandingAmount: Number.MAX_SAFE_INTEGER + 1 },
+    ]) {
+      const msg = mapApiErrorToMessage({
+        code: "PAYOUT_EXCEEDS_BALANCE",
+        serverMessage: "ignored",
+        details: badDetails,
+        isNetworkError: false,
+      });
+      expect(msg).toBe(
+        "That payout is more than the outstanding balance. Reload and try again.",
+      );
+      expect(msg.toLowerCase()).not.toContain("owed");
+    }
+  });
 });

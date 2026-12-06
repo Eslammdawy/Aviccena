@@ -2538,7 +2538,7 @@ describe("POST /api/transactions/:id/void bill-voiding API", () => {
     expect(mustChange.status).toBe(403);
     expect(mustChange.body.error.code).toBe("PASSWORD_CHANGE_REQUIRED");
 
-    // Receptionist gets 403 FORBIDDEN BEFORE any branch/record/body lookup
+    // Receptionist gets 403 MANAGER_ONLY BEFORE any branch/record/body lookup
     const recVoidOwnBranch = await apiJson<ErrorResponseBody>(
       baseUrl,
       "POST",
@@ -2561,7 +2561,7 @@ describe("POST /api/transactions/:id/void bill-voiding API", () => {
       { branchId: 999999, reason: "bad" },
     );
     expect(recVoidOwnBranch.status).toBe(403);
-    expect(recVoidOwnBranch.body.error.code).toBe("FORBIDDEN");
+    expect(recVoidOwnBranch.body.error.code).toBe("MANAGER_ONLY");
     expect(recVoidCrossBranch.status).toBe(403);
     expect(recVoidCrossBranch.body).toEqual(recVoidOwnBranch.body);
     expect(recVoidMissing.status).toBe(403);

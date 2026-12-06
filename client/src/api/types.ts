@@ -319,3 +319,85 @@ export interface ListTransactionsResponse {
   summary: TransactionsSummary;
   dateWindow: TransactionsDateWindow;
 }
+
+export type PayoutMethod = "cash" | "bank_transfer";
+
+export interface DoctorPayoutBalance {
+  doctorId: number;
+  doctorName: string;
+  active: boolean;
+  owedAmount: number;
+  paidAmount: number;
+  outstandingAmount: number;
+}
+
+export interface Payout {
+  id: number;
+  reference: string;
+  doctorId: number;
+  forDate: string;
+  amount: number;
+  method: PayoutMethod;
+  createdAt: string;
+}
+
+export interface ReceptionistPayoutListItem {
+  id: number;
+  reference: string;
+  doctorId: number;
+  forDate: string;
+  amount: number;
+  method: PayoutMethod;
+  createdAt: string;
+  reversed: boolean;
+  reversedAt: string | null;
+}
+
+export interface ManagerPayoutListItem extends ReceptionistPayoutListItem {
+  reversalReason: string | null;
+}
+
+export type PayoutListItem =
+  | ReceptionistPayoutListItem
+  | ManagerPayoutListItem;
+
+export type PayoutsDateWindow = TransactionsDateWindow;
+
+export interface ListPayoutsParams {
+  branchId: number;
+  date?: string;
+}
+
+export interface ListPayoutsResponse {
+  balances: DoctorPayoutBalance[];
+  payouts: PayoutListItem[];
+  dateWindow: PayoutsDateWindow;
+}
+
+export interface CreatePayoutPayload {
+  branchId: number;
+  idempotencyKey: string;
+  doctorId: number;
+  forDate: string;
+  amount: number;
+  method: PayoutMethod;
+}
+
+export interface CreatePayoutResponse {
+  payout: Payout;
+}
+
+export interface ReversePayoutPayload {
+  branchId: number;
+  reason: string;
+}
+
+export interface ReversedPayout {
+  id: number;
+  reference: string;
+  reversedAt: string;
+}
+
+export interface ReversePayoutResponse {
+  payout: ReversedPayout;
+}

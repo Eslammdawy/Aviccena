@@ -1,5 +1,10 @@
 import type { Express, RequestHandler } from "express";
-import { isBranchAccessMiddleware, type RouteSignature } from "./auth.js";
+import {
+  getRoleMiddlewareMetadata,
+  isBranchAccessMiddleware,
+  type RouteSignature,
+} from "./auth.js";
+import type { AuthDenialErrorCode } from "./errorHandler.js";
 
 /**
  * Explicit allow-list of `/api` routes that intentionally do not target a
@@ -204,4 +209,53 @@ export function findUnprotectedBranchRoutes(app: Express): RouteSignature[] {
   }
 
   return unprotected;
+}
+
+export interface BranchScopedManagerRoute {
+  readonly method: string;
+  readonly path: string;
+  readonly denialCode: AuthDenialErrorCode;
+}
+
+/**
+ * Returns every branch-scoped `/api/*` route (not in `NON_BRANCH_API_ROUTES`)
+ * whose role middleware restricts access strictly to `["manager"]`.
+ */
+export function findBranchScopedManagerRoutes(
+  app: Express,
+): BranchScopedManagerRoute[] {
+  const routes = collectRegisteredRoutes(app);
+  const managerRoutes: BranchScopedManagerRoute[] = [];
+
+  for (const route of routes) {
+    if (!route.path.startsWith("/api/")) {
+      continue;
+    }
+
+    const isExplicitlyNonBranch = NON_BRANCH_API_ROUTES.some(
+      (allowed) =>
+        allowed.method === route.method && allowed.path === route.path,
+    );
+    if (isExplicitlyNonBranch) {
+      continue;
+    }
+
+    for (const handler of route.handlers) {
+      const meta = getRoleMiddlewareMetadata(handler);
+      if (
+        meta !== undefined &&
+        meta.allowedRoles.length === 1 &&
+        meta.allowedRoles[0] === "manager"
+      ) {
+        managerRoutes.push({
+          method: route.method,
+          path: route.path,
+          denialCode: meta.denialCode,
+        });
+        break;
+      }
+    }
+  }
+
+  return managerRoutes;
 }

@@ -1059,6 +1059,137 @@ describe("Billing screen Void bill dialog (Step 4.4c)", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
+  it("handles 403 MANAGER_ONLY on void by closing dialog, showing neutral message, refreshing GET /api/auth/me to hide manager controls, reloading bills, keeping reason private, and preserving selected branch", async () => {
+    const user = userEvent.setup();
+    const today = getCairoTodayDate();
+    const b1 = makeBranch(1, "BR1", "Downtown");
+    const b2 = makeBranch(2, "BR2", "Westbay");
+    const manager = makeUser({
+      id: 1,
+      role: "manager",
+      defaultBranchId: 1,
+      branches: [b1, b2],
+    });
+    const demotedRec = makeUser({
+      id: 1,
+      role: "receptionist",
+      defaultBranchId: 1,
+      branches: [b1, b2],
+    });
+
+    let currentUser = manager;
+    let meFetchCount = 0;
+    let listFetchBranch2Count = 0;
+    const secretVoidReason = "Secret manager only void reason";
+
+    installFetchMock(async (call) => {
+      if (call.url === "/api/auth/me") {
+        meFetchCount += 1;
+        return jsonResponse(200, { user: currentUser });
+      }
+      if (call.url === "/api/branches") {
+        return jsonResponse(200, { branches: [b1, b2], defaultBranchId: 1 });
+      }
+      if (call.url.startsWith("/api/doctors")) {
+        return jsonResponse(200, { doctors: [makeDoctor()] });
+      }
+      if (call.url.startsWith("/api/reservations")) {
+        return jsonResponse(200, { reservations: [] });
+      }
+      if (call.url === "/api/transactions/202/void" && call.method === "POST") {
+        return jsonResponse(403, {
+          error: { code: "MANAGER_ONLY", message: "Only a manager can perform this action" },
+        });
+      }
+      if (call.url.startsWith("/api/transactions")) {
+        const isBranch2 = call.url.includes("branchId=2");
+        if (isBranch2) {
+          listFetchBranch2Count += 1;
+        }
+        return jsonResponse(
+          200,
+          makeListResponse({
+            transactions: [
+              makeManagerBill({
+                id: isBranch2 ? 202 : 101,
+                branchId: isBranch2 ? 2 : 1,
+                reference: isBranch2 ? "BR2-INV-2026-0001" : "BR1-INV-2026-0001",
+              }),
+            ],
+            dateWindow: { earliestDate: null, latestDate: today },
+          }),
+        );
+      }
+      return jsonResponse(200, { status: "ok", database: "connected" });
+    });
+
+    renderAppAt(["/billing"]);
+
+    // Switch to Branch 2 so any accidental branch reset back to defaultBranchId (1) or null is immediately caught
+    const branchSelect = (await screen.findByLabelText(
+      messages.branchSelector.label,
+    )) as HTMLSelectElement;
+    await user.selectOptions(branchSelect, "2");
+    expect(branchSelect.value).toBe("2");
+
+    const voidBtn = await screen.findByRole("button", {
+      name: messages.billing.list.voidButtonAriaLabel("BR2-INV-2026-0001"),
+    });
+
+    await user.click(voidBtn);
+    const dialog = await screen.findByRole("dialog");
+    const reasonInput = within(dialog).getByLabelText(
+      messages.billing.voidDialog.reasonLabel,
+    ) as HTMLTextAreaElement;
+    fireEvent.change(reasonInput, { target: { value: secretVoidReason } });
+
+    currentUser = demotedRec;
+    const meBefore = meFetchCount;
+    const branch2ReloadsBefore = listFetchBranch2Count;
+    const consoleErrorSpy = vi.spyOn(console, "error");
+    const consoleWarnSpy = vi.spyOn(console, "warn");
+    const consoleLogSpy = vi.spyOn(console, "log");
+
+    await user.click(
+      within(dialog).getByRole("button", {
+        name: messages.billing.voidDialog.confirmButton,
+      }),
+    );
+
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      messages.errors.MANAGER_ONLY,
+    );
+    expect(meFetchCount).toBeGreaterThan(meBefore);
+    await waitFor(() => {
+      expect(listFetchBranch2Count).toBeGreaterThan(branch2ReloadsBefore);
+    });
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("button", {
+          name: messages.billing.list.voidButtonAriaLabel("BR2-INV-2026-0001"),
+        }),
+      ).not.toBeInTheDocument();
+    });
+
+    // Selected branch remains 2 and branch-access-updated notice is NOT shown
+    expect(branchSelect.value).toBe("2");
+    expect(
+      screen.queryByText(messages.notices.branchAccessUpdated),
+    ).not.toBeInTheDocument();
+
+    // Secret reason never appears in DOM, announcements, or console
+    expect(document.body.textContent ?? "").not.toContain(secretVoidReason);
+    for (const spy of [consoleErrorSpy, consoleWarnSpy, consoleLogSpy]) {
+      for (const callArgs of spy.mock.calls) {
+        expect(callArgs.join(" ")).not.toContain(secretVoidReason);
+      }
+      spy.mockRestore();
+    }
+  });
+
   it("handles ambiguous failures (network error, 5xx, and 30s timeout), reloads in background without closing, and supports Retry -> ALREADY_VOIDED and Retry -> 200", async () => {
     const user = userEvent.setup();
     const today = getCairoTodayDate();

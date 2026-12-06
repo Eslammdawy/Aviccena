@@ -17,7 +17,7 @@ import {
   recordIdParamSchema,
   recordReferenceParamSchema,
 } from "../schemas/domain.js";
-import { AppError, createAuthDenialError } from "./errorHandler.js";
+import { AppError, createAuthDenialError, type AuthDenialErrorCode } from "./errorHandler.js";
 
 export interface AuthenticatedRequestContext {
   user: AuthenticatedUser;
@@ -39,6 +39,7 @@ export const AUTH_DENIAL_MESSAGES = {
   UNAUTHENTICATED: "Authentication required",
   PASSWORD_CHANGE_REQUIRED: "Password change required",
   FORBIDDEN: "Access denied",
+  MANAGER_ONLY: "Only a manager can perform this action",
   DATE_OUT_OF_WINDOW: "Date is outside the allowed history window",
   MANAGER_ONLY_OPTION: "This option is available to managers only",
   STATUS_CHANGE_MANAGER_ONLY: "Only a manager can make this status change",
@@ -293,8 +294,28 @@ export function createRequireAuth(
   };
 }
 
-export function requireRole(
-  ...allowedRoles: readonly UserRole[]
+export interface RoleMiddlewareMetadata {
+  readonly allowedRoles: readonly UserRole[];
+  readonly denialCode: AuthDenialErrorCode;
+}
+
+const roleMiddlewareMetadata = new WeakMap<
+  RequestHandler,
+  RoleMiddlewareMetadata
+>();
+
+export function getRoleMiddlewareMetadata(
+  handler: unknown,
+): RoleMiddlewareMetadata | undefined {
+  if (typeof handler !== "function") {
+    return undefined;
+  }
+  return roleMiddlewareMetadata.get(handler as RequestHandler);
+}
+
+function createRoleMiddleware(
+  allowedRoles: readonly UserRole[],
+  denialCode: "FORBIDDEN" | "MANAGER_ONLY",
 ): RequestHandler {
   if (allowedRoles.length === 0) {
     throw new Error("requireRole requires at least one allowed role");
@@ -302,7 +323,7 @@ export function requireRole(
 
   const allowedRoleSet = new Set<UserRole>(allowedRoles);
 
-  return (req, _res, next) => {
+  const middleware: RequestHandler = (req, _res, next) => {
     if (!req.auth) {
       next(
         createAuthDenialError(
@@ -329,8 +350,8 @@ export function requireRole(
       next(
         createAuthDenialError(
           403,
-          "FORBIDDEN",
-          AUTH_DENIAL_MESSAGES.FORBIDDEN,
+          denialCode,
+          AUTH_DENIAL_MESSAGES[denialCode],
         ),
       );
       return;
@@ -338,6 +359,28 @@ export function requireRole(
 
     next();
   };
+
+  roleMiddlewareMetadata.set(middleware, {
+    allowedRoles: [...allowedRoles],
+    denialCode,
+  });
+
+  return middleware;
+}
+
+export function requireRole(
+  ...allowedRoles: readonly UserRole[]
+): RequestHandler {
+  return createRoleMiddleware(allowedRoles, "FORBIDDEN");
+}
+
+/**
+ * Role guard for manager-only branch-scoped endpoints called with a selected
+ * branch. Returns `403 MANAGER_ONLY` instead of `403 FORBIDDEN` so the client
+ * never misinterprets a role denial as a branch-access revocation.
+ */
+export function requireManagerOnly(): RequestHandler {
+  return createRoleMiddleware(["manager"], "MANAGER_ONLY");
 }
 
 const branchAccessMiddlewares = new WeakSet<RequestHandler>();

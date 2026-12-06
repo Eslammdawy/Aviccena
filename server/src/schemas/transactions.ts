@@ -4,6 +4,7 @@ import {
   MAX_CONFIGURABLE_TRANSACTION_AMOUNT_EGP,
 } from "../config/env.js";
 import type { PatientSource } from "../domain/split.js";
+import type { DateWindowDto } from "../utils/dateWindow.js";
 import { countCodePoints } from "./auth.js";
 import {
   branchIdNumberSchema,
@@ -563,10 +564,7 @@ export interface TransactionsSummaryDto {
   readonly appliedFilters: TransactionsSummaryAppliedFiltersDto;
 }
 
-export interface TransactionsDateWindowDto {
-  readonly earliestDate: string | null;
-  readonly latestDate: string;
-}
+export type TransactionsDateWindowDto = DateWindowDto;
 
 export interface ListTransactionsResponse {
   readonly transactions: readonly TransactionListItemDto[];

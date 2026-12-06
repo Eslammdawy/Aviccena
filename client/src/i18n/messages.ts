@@ -1,3 +1,5 @@
+import { formatEgp } from "../utils/billingFormat";
+
 export interface ApiErrorInfo {
   code: string;
   serverMessage: string;
@@ -815,6 +817,7 @@ export const messages = {
     rateLimitedWithRetry: (seconds: number) =>
       `Too many attempts. Please try again in ${seconds} seconds.`,
     FORBIDDEN: "You do not have permission to perform this action.",
+    MANAGER_ONLY: "Only a manager can do this.",
     DATE_OUT_OF_WINDOW: "That date is outside the available history window.",
     MANAGER_ONLY_OPTION: "This option is available to managers only.",
     STATUS_CHANGE_MANAGER_ONLY: "Only a manager can make this status change.",
@@ -860,6 +863,15 @@ export const messages = {
     ALREADY_VOIDED: "This bill has already been voided.",
     VOID_CLOCK_CONFLICT:
       "The bill could not be voided right now. Please try again in a moment.",
+    PAYOUT_EXCEEDS_BALANCE:
+      "That payout is more than the outstanding balance. Reload and try again.",
+    payoutExceedsBalanceWithAmount: (formattedAmount: string) =>
+      `That is more than the outstanding balance. At most ${formattedAmount} can be paid for this doctor and date.`,
+    PAYOUT_EXCEEDS_BALANCE_NONE_OUTSTANDING:
+      "Nothing is outstanding for this doctor on this date.",
+    PAYOUT_ALREADY_REVERSED: "This payout has already been reversed.",
+    PAYOUT_CLOCK_CONFLICT:
+      "The payout could not be reversed right now. Please try again in a moment.",
     NOT_FOUND: "The requested item or branch was not found.",
     SERVICE_UNAVAILABLE:
       "Authentication service is temporarily busy. Please try again.",
@@ -931,6 +943,23 @@ export function extractMaxAmountEgp(details: unknown): number | null {
     : null;
 }
 
+export interface PayoutExceedsBalanceDetails {
+  readonly outstandingAmount?: unknown;
+}
+
+/**
+ * Extracts `details.outstandingAmount` from a `PAYOUT_EXCEEDS_BALANCE` error
+ * payload only when `details` is a plain object and `outstandingAmount` is a
+ * safe integer (positive, zero, or negative). Returns `null` otherwise.
+ */
+export function extractPayoutOutstandingAmount(details: unknown): number | null {
+  if (typeof details !== "object" || details === null || Array.isArray(details)) {
+    return null;
+  }
+  const raw = (details as PayoutExceedsBalanceDetails).outstandingAmount;
+  return typeof raw === "number" && Number.isSafeInteger(raw) ? raw : null;
+}
+
 const egpLimitFormatter = new Intl.NumberFormat("en-US", {
   maximumFractionDigits: 0,
 });
@@ -995,6 +1024,8 @@ export function mapApiErrorToMessage(error: ApiErrorInfo): string {
         : messages.errors.RATE_LIMITED;
     case "FORBIDDEN":
       return messages.errors.FORBIDDEN;
+    case "MANAGER_ONLY":
+      return messages.errors.MANAGER_ONLY;
     case "DATE_OUT_OF_WINDOW":
       return messages.errors.DATE_OUT_OF_WINDOW;
     case "MANAGER_ONLY_OPTION":
@@ -1047,6 +1078,22 @@ export function mapApiErrorToMessage(error: ApiErrorInfo): string {
       return messages.errors.ALREADY_VOIDED;
     case "VOID_CLOCK_CONFLICT":
       return messages.errors.VOID_CLOCK_CONFLICT;
+    case "PAYOUT_EXCEEDS_BALANCE": {
+      const outstandingAmount = extractPayoutOutstandingAmount(error.details);
+      if (outstandingAmount === null) {
+        return messages.errors.PAYOUT_EXCEEDS_BALANCE;
+      }
+      if (outstandingAmount > 0) {
+        return messages.errors.payoutExceedsBalanceWithAmount(
+          formatEgp(outstandingAmount),
+        );
+      }
+      return messages.errors.PAYOUT_EXCEEDS_BALANCE_NONE_OUTSTANDING;
+    }
+    case "PAYOUT_ALREADY_REVERSED":
+      return messages.errors.PAYOUT_ALREADY_REVERSED;
+    case "PAYOUT_CLOCK_CONFLICT":
+      return messages.errors.PAYOUT_CLOCK_CONFLICT;
     case "NOT_FOUND":
       return messages.errors.NOT_FOUND;
     case "SERVICE_UNAVAILABLE":

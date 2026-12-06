@@ -5,8 +5,6 @@ import {
   DEFAULT_MAX_TRANSACTION_AMOUNT_EGP,
   DEFAULT_RECEPTIONIST_HISTORY_DAYS,
   MAX_CONFIGURABLE_TRANSACTION_AMOUNT_EGP,
-  MAX_RECEPTIONIST_HISTORY_DAYS,
-  MIN_RECEPTIONIST_HISTORY_DAYS,
 } from "../config/env.js";
 import { writeAuditLog } from "../db/audit.js";
 import {
@@ -19,6 +17,7 @@ import {
   AUTH_DENIAL_MESSAGES,
   getAuthorizedRecord,
   requireBranchAccess,
+  requireManagerOnly,
   requireRecordBranchAccess,
   requireRole,
 } from "../middleware/auth.js";
@@ -57,10 +56,16 @@ import {
   type VoidTransactionResponse,
 } from "../schemas/transactions.js";
 import {
+  assertValidReceptionistHistoryDays,
+  computeDateWindow,
+  createFutureDateValidationError,
+  isDateOutsideWindow,
+  isFutureCairoDate,
+} from "../utils/dateWindow.js";
+import {
   formatCairoDate,
   getCairoInstant,
   parseIsoTimestampInstantMs,
-  shiftCairoDateByDays,
 } from "../utils/time.js";
 
 export type {
@@ -319,18 +324,9 @@ export function createTransactionsRouter(deps: TransactionsRouterDeps): Router {
     );
   }
 
-  const receptionistHistoryDays =
-    deps.receptionistHistoryDays ?? DEFAULT_RECEPTIONIST_HISTORY_DAYS;
-
-  if (
-    !Number.isSafeInteger(receptionistHistoryDays) ||
-    receptionistHistoryDays < MIN_RECEPTIONIST_HISTORY_DAYS ||
-    receptionistHistoryDays > MAX_RECEPTIONIST_HISTORY_DAYS
-  ) {
-    throw new Error(
-      `receptionistHistoryDays must be an integer between ${MIN_RECEPTIONIST_HISTORY_DAYS} and ${MAX_RECEPTIONIST_HISTORY_DAYS}`,
-    );
-  }
+  const receptionistHistoryDays = assertValidReceptionistHistoryDays(
+    deps.receptionistHistoryDays ?? DEFAULT_RECEPTIONIST_HISTORY_DAYS,
+  );
 
   const requestSchema = createTransactionRequestSchema(maxTransactionAmountEgp);
 
@@ -367,47 +363,31 @@ export function createTransactionsRouter(deps: TransactionsRouterDeps): Router {
         const userRole = req.auth.user.role;
         const todayCairo = formatCairoDate(now());
 
-        if (query.date !== undefined && query.date > todayCairo) {
-          next(
-            new AppError(
-              400,
-              "VALIDATION_ERROR",
-              "Request validation failed",
-              {
-                formErrors: [],
-                fieldErrors: {
-                  date: ["Date cannot be in the future"],
-                },
-              },
-            ),
-          );
+        if (query.date !== undefined && isFutureCairoDate(query.date, todayCairo)) {
+          next(createFutureDateValidationError(["date"]));
           return;
         }
 
-        if (query.toDate !== undefined && query.toDate > todayCairo) {
-          const fieldErrors: Record<string, string[]> = {
-            toDate: ["Date cannot be in the future"],
-          };
-          if (query.fromDate !== undefined && query.fromDate > todayCairo) {
-            fieldErrors.fromDate = ["Date cannot be in the future"];
+        if (
+          query.toDate !== undefined &&
+          isFutureCairoDate(query.toDate, todayCairo)
+        ) {
+          const futureFields: string[] = [];
+          if (
+            query.fromDate !== undefined &&
+            isFutureCairoDate(query.fromDate, todayCairo)
+          ) {
+            futureFields.push("fromDate");
           }
-          next(
-            new AppError(
-              400,
-              "VALIDATION_ERROR",
-              "Request validation failed",
-              {
-                formErrors: [],
-                fieldErrors,
-              },
-            ),
-          );
+          futureFields.push("toDate");
+          next(createFutureDateValidationError(futureFields));
           return;
         }
 
-        const earliestReceptionistDate = shiftCairoDateByDays(
+        const dateWindow = computeDateWindow(
+          userRole,
           todayCairo,
-          -receptionistHistoryDays,
+          receptionistHistoryDays,
         );
 
         if (userRole === "receptionist") {
@@ -426,7 +406,10 @@ export function createTransactionsRouter(deps: TransactionsRouterDeps): Router {
             return;
           }
 
-          if (query.date !== undefined && query.date < earliestReceptionistDate) {
+          if (
+            query.date !== undefined &&
+            isDateOutsideWindow(query.date, dateWindow)
+          ) {
             next(
               createAuthDenialError(
                 403,
@@ -582,12 +565,6 @@ export function createTransactionsRouter(deps: TransactionsRouterDeps): Router {
           doctorId: query.doctorId ?? null,
           paymentMethod: query.paymentMethod ?? null,
         });
-
-        const dateWindow: TransactionsDateWindowDto = {
-          earliestDate:
-            userRole === "receptionist" ? earliestReceptionistDate : null,
-          latestDate: todayCairo,
-        };
 
         const responseBody: ListTransactionsResponse = {
           transactions,
@@ -860,7 +837,7 @@ export function createTransactionsRouter(deps: TransactionsRouterDeps): Router {
 
   router.post(
     "/:id/void",
-    requireRole("manager"),
+    requireManagerOnly(),
     requireBranchAccess({ source: "body", field: "branchId" }),
     requireRecordBranchAccess<VoidTransactionRecordRow>({
       db: deps.db,
@@ -944,8 +921,8 @@ export function createTransactionsRouter(deps: TransactionsRouterDeps): Router {
             if (actorRow.role !== "manager") {
               throw createAuthDenialError(
                 403,
-                "FORBIDDEN",
-                AUTH_DENIAL_MESSAGES.FORBIDDEN,
+                "MANAGER_ONLY",
+                AUTH_DENIAL_MESSAGES.MANAGER_ONLY,
               );
             }
 
