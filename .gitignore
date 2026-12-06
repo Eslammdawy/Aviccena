@@ -36,3 +36,5 @@ Thumbs.db
 
 #Temp passes
 Temp passes/
+
+*.bak
