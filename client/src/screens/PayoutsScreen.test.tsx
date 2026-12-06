@@ -727,8 +727,13 @@ describe("Doctor payouts screen (/payouts)", () => {
       fireEvent.change(dateInput, { target: { value: targetDate } });
 
       // Balances empty while Payouts list remains visible
+      const balancesSection = screen
+        .getByRole("heading", { name: messages.payouts.balances.heading })
+        .closest("section")!;
       expect(
-        await screen.findByText(messages.payouts.states.emptyBalances),
+        await within(balancesSection).findByText(
+          messages.payouts.states.emptyBalances,
+        ),
       ).toBeInTheDocument();
       const listSection = screen
         .getByRole("heading", { name: messages.payouts.list.heading })
@@ -865,7 +870,9 @@ describe("Doctor payouts screen (/payouts)", () => {
   });
 
   it("handles all empty states and live-region announcement without amounts", async () => {
+    const user = userEvent.setup();
     const today = getCairoTodayDate();
+    const yesterday = addDaysToIsoDate(today, -1);
     const b1 = makeBranch(1, "BR1", "Downtown");
     const recUser = makeUser({
       id: 2,
@@ -904,11 +911,21 @@ describe("Doctor payouts screen (/payouts)", () => {
       })
     ).closest("section")!;
     expect(within(totalsSection).getAllByText("0 EGP")).toHaveLength(3);
+    const emptyBalancesSection = screen
+      .getByRole("heading", { name: messages.payouts.balances.heading })
+      .closest("section")!;
+    const emptyPayoutsSection = screen
+      .getByRole("heading", { name: messages.payouts.list.heading })
+      .closest("section")!;
     expect(
-      screen.getByText(messages.payouts.states.emptyBalances),
+      within(emptyBalancesSection).getByText(
+        messages.payouts.states.emptyBalances,
+      ),
     ).toBeInTheDocument();
     expect(
-      screen.getByText(messages.payouts.states.emptyPayouts),
+      within(emptyPayoutsSection).getByText(
+        messages.payouts.states.emptyPayouts,
+      ),
     ).toBeInTheDocument();
     expect(screen.getByTestId("payouts-cash-context")).toHaveTextContent(
       "500 EGP",
@@ -923,7 +940,7 @@ describe("Doctor payouts screen (/payouts)", () => {
     expect(liveStatus.textContent).not.toContain("500");
     emptyView.unmount();
 
-    // 2. Payouts empty while balances present
+    // 2. Payouts empty while balances present + date change live-region announcement without amounts
     installFetchMock(async (call) => {
       if (call.url === "/api/auth/me") {
         return jsonResponse(200, { user: recUser });
@@ -950,9 +967,33 @@ describe("Doctor payouts screen (/payouts)", () => {
     expect(
       (await screen.findAllByText("Dr. Ahmed Hassan")).length,
     ).toBeGreaterThan(0);
+    const balancesHeadingSection = screen
+      .getByRole("heading", { name: messages.payouts.balances.heading })
+      .closest("section")!;
+    const payoutsEmptySection = screen
+      .getByRole("heading", { name: messages.payouts.list.heading })
+      .closest("section")!;
     expect(
-      screen.getByText(messages.payouts.states.emptyPayouts),
+      within(balancesHeadingSection).getByText("Dr. Ahmed Hassan"),
     ).toBeInTheDocument();
+    expect(
+      within(payoutsEmptySection).getByText(
+        messages.payouts.states.emptyPayouts,
+      ),
+    ).toBeInTheDocument();
+
+    // Change date -> polite live-region announces the new date with no amounts
+    await user.click(
+      screen.getByRole("button", { name: messages.payouts.buttons.previousDay }),
+    );
+    const dateChangeAnnouncement = await screen.findByText(
+      messages.payouts.states.loadedAnnouncement(yesterday),
+    );
+    expect(dateChangeAnnouncement).toHaveAttribute("aria-live", "polite");
+    expect(dateChangeAnnouncement.textContent).not.toContain("EGP");
+    for (const amountToken of ["1,000", "1000", "600", "400", "500"]) {
+      expect(dateChangeAnnouncement.textContent).not.toContain(amountToken);
+    }
   });
 
   it("starts payouts and limit=1 transactions in parallel, renders payouts before cash arrives, clears old cash on date change, ignores stale responses, and dims with Updating", async () => {
@@ -1116,6 +1157,7 @@ describe("Doctor payouts screen (/payouts)", () => {
 
   it("silently omits cash figure on transactions failure (including 403 DATE_OUT_OF_WINDOW) without banners or date/branch reset", async () => {
     const today = getCairoTodayDate();
+    const pastDate = addDaysToIsoDate(today, -2);
     const b1 = makeBranch(1, "BR1", "Downtown");
     const recUser = makeUser({
       id: 2,
@@ -1141,12 +1183,16 @@ describe("Doctor payouts screen (/payouts)", () => {
         );
       }
       if (call.url.startsWith("/api/transactions")) {
-        return jsonResponse(403, {
-          error: {
-            code: "DATE_OUT_OF_WINDOW",
-            message: "Outside window on tx",
-          },
-        });
+        const parsed = new URL(call.url, "http://localhost");
+        if (parsed.searchParams.get("date") === pastDate) {
+          return jsonResponse(403, {
+            error: {
+              code: "DATE_OUT_OF_WINDOW",
+              message: "Outside window on tx",
+            },
+          });
+        }
+        return jsonResponse(200, makeTransactionsResponse(900));
       }
       return jsonResponse(200, { status: "ok", database: "connected" });
     });
@@ -1155,6 +1201,19 @@ describe("Doctor payouts screen (/payouts)", () => {
     expect(
       (await screen.findAllByText("Dr. Ahmed Hassan")).length,
     ).toBeGreaterThan(0);
+    expect(screen.getByTestId("payouts-cash-context")).toHaveTextContent(
+      "900 EGP",
+    );
+
+    // Switch to pastDate where transactions returns 403 DATE_OUT_OF_WINDOW -> cash omitted, no banner, date stays pastDate
+    const dateInput = screen.getByLabelText(
+      messages.payouts.filters.dateLabel,
+    ) as HTMLInputElement;
+    fireEvent.change(dateInput, { target: { value: pastDate } });
+    expect(
+      await screen.findByText(messages.payouts.states.loadedAnnouncement(pastDate)),
+    ).toBeInTheDocument();
+
     await waitFor(() => {
       expect(
         screen.queryByTestId("payouts-cash-context"),
@@ -1168,10 +1227,7 @@ describe("Doctor payouts screen (/payouts)", () => {
       screen.queryByText(messages.errors.DATE_OUT_OF_WINDOW),
     ).not.toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-    expect(
-      (screen.getByLabelText(messages.payouts.filters.dateLabel) as HTMLInputElement)
-        .value,
-    ).toBe(today);
+    expect(dateInput.value).toBe(pastDate);
     expect(screen.getByTestId("active-branch-header")).toHaveTextContent(
       "Downtown",
     );
