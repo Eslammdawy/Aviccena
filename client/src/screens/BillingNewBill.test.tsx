@@ -403,6 +403,17 @@ describe("BillingScreen New Bill Form (Step 4.4b)", () => {
     await user.type(clinicInput, "٣٣٫٣٣");
     expect(clinicInput.value).toBe("٣٣٫٣٣");
 
+    // Extended Arabic-Indic digits and rejected strings on Vezeeta fee % as well
+    for (const badPct of ["30,5", "33.333", "101", "-1", "1e1"]) {
+      await user.clear(vezeetaInput);
+      await user.type(vezeetaInput, badPct);
+      expect(vezeetaInput.value).toBe(badPct);
+      expect(saveButton).toBeDisabled();
+    }
+    await user.clear(vezeetaInput);
+    await user.type(vezeetaInput, "۳۰.۵");
+    expect(vezeetaInput.value).toBe("۳۰.۵");
+
     // Combined > 100 shows error beside Vezeeta field
     await user.clear(vezeetaInput);
     await user.type(vezeetaInput, "70");
@@ -460,6 +471,7 @@ describe("BillingScreen New Bill Form (Step 4.4b)", () => {
       branches: [b1],
     });
     let limitsAttempt = 0;
+    let allowLimitsSuccess = false;
 
     installFetchMock(async (call) => {
       if (call.url === "/api/auth/me") {
@@ -470,7 +482,7 @@ describe("BillingScreen New Bill Form (Step 4.4b)", () => {
       }
       if (call.url === "/api/billing/limits") {
         limitsAttempt += 1;
-        if (limitsAttempt === 1) {
+        if (!allowLimitsSuccess) {
           return jsonResponse(500, {
             error: { code: "INTERNAL_ERROR", message: "boom" },
           });
@@ -517,17 +529,57 @@ describe("BillingScreen New Bill Form (Step 4.4b)", () => {
       within(card).queryByText(/unable to load/i),
     ).not.toBeInTheDocument();
 
-    // Focusing the form retries fetching limits
+    // User can submit an over-cap bill before limits load; server details.maxAmountEgp maps to Amount and focuses Amount
     const amountInput = within(card).getByLabelText(
       messages.billing.newBill.fields.amount,
     );
+    await user.selectOptions(
+      within(card).getByLabelText(messages.billing.newBill.fields.doctor),
+      "1",
+    );
+    await user.type(amountInput, "3000");
+    await user.click(
+      within(card).getByRole("radio", {
+        name: messages.billing.patientSources.clinic,
+      }),
+    );
+    await user.type(
+      within(card).getByLabelText(messages.billing.newBill.fields.clinicPercent),
+      "20",
+    );
+    await user.click(
+      within(card).getByRole("radio", {
+        name: messages.billing.paymentMethods.cash,
+      }),
+    );
+    await user.click(
+      within(card).getByRole("button", {
+        name: messages.billing.newBill.buttons.saveBill,
+      }),
+    );
+    await user.click(
+      within(await screen.findByRole("dialog")).getByRole("button", {
+        name: messages.billing.newBill.confirmDialog.confirmButton,
+      }),
+    );
+    expect(
+      await within(card).findByText("Amount cannot exceed 2,500 EGP."),
+    ).toBeInTheDocument();
+    expect(document.activeElement).toBe(amountInput);
+
+    // Next focus on the form retries fetching limits once, and does not re-fetch once loaded
+    allowLimitsSuccess = true;
+    const attemptsBeforeSuccessFocus = limitsAttempt;
     fireEvent.focus(amountInput);
     await waitFor(() => {
-      expect(limitsAttempt).toBe(2);
+      expect(limitsAttempt).toBe(attemptsBeforeSuccessFocus + 1);
     });
+    fireEvent.focus(amountInput);
+    expect(limitsAttempt).toBe(attemptsBeforeSuccessFocus + 1);
 
     // Entering over the newly fetched 2,500 EGP limit fails client-side validation
-    await user.type(amountInput, "3000");
+    await user.clear(amountInput);
+    await user.type(amountInput, "2600");
     expect(
       within(card).getByText("Amount cannot exceed 2,500 EGP."),
     ).toBeInTheDocument();
@@ -591,6 +643,15 @@ describe("BillingScreen New Bill Form (Step 4.4b)", () => {
                 room: "Room 7",
                 time: "11:00",
                 status: "completed",
+              }),
+              makeReservation({
+                id: 11,
+                reference: "BR1-2026-0011",
+                patientName: "Nour Same Time",
+                phone: "01555555555",
+                room: "Room 4",
+                time: "09:30",
+                status: "booked",
               }),
               makeReservation({
                 id: 10,
@@ -690,24 +751,34 @@ describe("BillingScreen New Bill Form (Step 4.4b)", () => {
     expect(radio0930).toHaveAttribute("aria-label", "09:30 BR1-2026-0010");
     expect(radio1100).toHaveAttribute("aria-label", "11:00 BR1-2026-0015");
 
-    // Ordered by time (09:30 before 11:00), cancelled excluded, phones/rooms never rendered
+    // Ordered by time then id (09:30 id=10, 09:30 id=11, 11:00 id=15), cancelled excluded, phones/rooms never rendered
+    const radio0930Second = within(bookingGroup).getByRole("radio", {
+      name: "09:30 BR1-2026-0011",
+    }) as HTMLInputElement;
     const radios = within(bookingGroup).getAllByRole("radio");
-    expect(radios).toHaveLength(3);
+    expect(radios).toHaveLength(4);
     expect(radios[1]).toBe(radio0930);
-    expect(radios[2]).toBe(radio1100);
+    expect(radios[2]).toBe(radio0930Second);
+    expect(radios[3]).toBe(radio1100);
     expect(bookingGroup.textContent).not.toContain("Cancelled Patient");
     expect(bookingGroup.textContent).not.toContain("01234567890");
     expect(bookingGroup.textContent).not.toContain("01122334455");
     expect(bookingGroup.textContent).not.toContain("Room 3");
     expect(bookingGroup.textContent).not.toContain("Room 7");
 
-    // Directions and tags
-    const timeEl = within(bookingGroup).getByText("09:30");
+    // Visible label order (time -> patientName -> reference) and directions
+    const timeEl = within(bookingGroup).getAllByText("09:30")[0]!;
     expect(timeEl).toHaveAttribute("dir", "ltr");
     const nameEl = within(bookingGroup).getByText("أحمد Kareem");
     expect(nameEl).toHaveAttribute("dir", "auto");
     const refEl = within(bookingGroup).getByText("BR1-2026-0010");
     expect(refEl).toHaveAttribute("dir", "ltr");
+    expect(
+      timeEl.compareDocumentPosition(nameEl) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      nameEl.compareDocumentPosition(refEl) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
     expect(
       within(bookingGroup).getByText(messages.reception.statuses.no_show),
     ).toBeInTheDocument();
@@ -953,6 +1024,15 @@ describe("BillingScreen New Bill Form (Step 4.4b)", () => {
     expect(successBanner).toHaveTextContent("300 EGP");
     expect(successBanner).toHaveTextContent("700 EGP");
     expect(successBanner.textContent).not.toContain("Secret Patient Name");
+    const liveRegions = document.querySelectorAll('[aria-live="polite"]');
+    const billingAnnouncement = Array.from(liveRegions)
+      .map((el) => el.textContent ?? "")
+      .join(" ");
+    expect(billingAnnouncement).toContain("BR1-INV-2026-0501");
+    expect(billingAnnouncement).toContain(
+      messages.billing.newBill.notices.switchedToTodayAndClearedFilters,
+    );
+    expect(billingAnnouncement).not.toContain("Secret Patient Name");
     expect(document.activeElement).toBe(doctorSelect);
     expect(
       (
@@ -1018,6 +1098,30 @@ describe("BillingScreen New Bill Form (Step 4.4b)", () => {
     );
     expect(submittedPayloads).toHaveLength(2);
     expect(submittedPayloads[1]!.idempotencyKey).not.toBe(firstKey);
+
+    // Resolve second save (already on today, no filters changed) -> announcement must NOT say "Showing today's bills"
+    await act(async () => {
+      postDeferred.resolve(
+        jsonResponse(201, {
+          transaction: makeCreatedTransaction({
+            id: 502,
+            reference: "BR1-INV-2026-0502",
+            amount: 200,
+            clinicAmount: 50,
+            doctorAmount: 150,
+            paymentMethod: "card",
+          }),
+        }),
+      );
+    });
+    await within(card).findByText("BR1-INV-2026-0502");
+    const afterSecondAnnouncement = Array.from(
+      document.querySelectorAll('[aria-live="polite"]'),
+    )
+      .map((el) => el.textContent ?? "")
+      .join(" ");
+    expect(afterSecondAnnouncement).toContain("BR1-INV-2026-0502");
+    expect(afterSecondAnnouncement).not.toContain("Showing today's bills");
   });
 
   it("handles ambiguous failures (5xx, 408, network error, 30s timeout), locks form, reloads at 0s & 5s, shows matching-bill hint, retries with same key (200/201), and survives range mode & navigation", async () => {
@@ -1163,12 +1267,22 @@ describe("BillingScreen New Bill Form (Step 4.4b)", () => {
     expect(
       within(card).getByLabelText(messages.billing.newBill.fields.amount),
     ).toBeDisabled();
+    expect(
+      within(card).queryByRole("button", {
+        name: messages.billing.newBill.buttons.saveBill,
+      }),
+    ).not.toBeInTheDocument();
+    expect(
+      within(card).queryByRole("button", {
+        name: messages.billing.newBill.buttons.clearForm,
+      }),
+    ).not.toBeInTheDocument();
     expect(screen.getByTestId("delayed-bill-note")).toHaveTextContent(
       messages.billing.newBill.ambiguous.delayedAppearanceNote,
     );
     expect(listCalls).toBeGreaterThan(listCallsBeforeTimeout);
 
-    // After 5 seconds, delayed reload fires, finds matching bill, shows hint WITHOUT unlocking
+    // After 5 seconds, delayed reload fires, finds matching bill, shows hint WITHOUT unlocking or auto-submitting
     serverHasSavedBill = true;
     const listCallsBefore5s = listCalls;
     await act(async () => {
@@ -1177,6 +1291,7 @@ describe("BillingScreen New Bill Form (Step 4.4b)", () => {
     await waitFor(() => {
       expect(listCalls).toBeGreaterThan(listCallsBefore5s);
     });
+    expect(submittedKeys).toHaveLength(1);
     expect(await within(card).findByTestId("matching-bill-hint")).toHaveTextContent(
       messages.billing.newBill.ambiguous.matchingBillHint,
     );
@@ -1403,7 +1518,7 @@ describe("BillingScreen New Bill Form (Step 4.4b)", () => {
         payloads.push(body);
         if (nextPostMode === "duplicate_then_ok") {
           dupStep += 1;
-          if (dupStep === 1) {
+          if (!body.confirmDuplicate) {
             return jsonResponse(409, {
               error: {
                 code: "RESERVATION_ALREADY_BILLED",
@@ -1501,21 +1616,48 @@ describe("BillingScreen New Bill Form (Step 4.4b)", () => {
       );
     };
 
-    // 1. RESERVATION_ALREADY_BILLED -> duplicate dialog -> confirmDuplicate: true with same key
+    // 1. RESERVATION_ALREADY_BILLED -> Cancel keeps draft -> Retry opens duplicate dialog -> confirmDuplicate: true with same key
     await fillAndOpenSave(true);
     const dupDialog = await screen.findByRole("dialog");
     expect(dupDialog).toHaveTextContent(
       "This visit already has 2 active bills. Add another?",
     );
     await user.click(
-      within(dupDialog).getByRole("button", {
+      within(dupDialog).getAllByRole("button", {
+        name: messages.billing.newBill.duplicateDialog.cancelButton,
+      }).at(-1)!,
+    );
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(
+      (
+        within(card).getByLabelText(
+          messages.billing.newBill.fields.amount,
+        ) as HTMLInputElement
+      ).value,
+    ).toBe("500");
+
+    await user.click(
+      within(card).getByRole("button", {
+        name: messages.billing.newBill.buttons.saveBill,
+      }),
+    );
+    await user.click(
+      within(await screen.findByRole("dialog")).getByRole("button", {
+        name: messages.billing.newBill.confirmDialog.confirmButton,
+      }),
+    );
+    const dupDialog2 = await screen.findByRole("dialog");
+    await user.click(
+      within(dupDialog2).getByRole("button", {
         name: messages.billing.newBill.duplicateDialog.confirmButton,
       }),
     );
     await within(card).findByTestId("new-bill-success-banner");
     expect(payloads[0]!.confirmDuplicate).toBeUndefined();
-    expect(payloads[1]!.confirmDuplicate).toBe(true);
+    expect(payloads[1]!.confirmDuplicate).toBeUndefined();
+    expect(payloads[2]!.confirmDuplicate).toBe(true);
     expect(payloads[1]!.idempotencyKey).toBe(payloads[0]!.idempotencyKey);
+    expect(payloads[2]!.idempotencyKey).toBe(payloads[0]!.idempotencyKey);
 
     // 2. RESERVATION_CANCELLED refreshes booking list, clears selection, keeps other fields
     nextPostMode = "cancelled";
@@ -2108,12 +2250,263 @@ describe("BillingScreen New Bill Form (Step 4.4b)", () => {
       ).value,
     ).toBe("");
 
-    // Network error is ambiguous -> locks form and keeps new key distinct from prior key
+    // Network error is ambiguous -> locks form and keeps new key distinct from prior key, and Discard confirmation renews key
     postBehavior = "network_error";
     await fillAndSubmit();
     await within(card).findByTestId("new-bill-locked-banner");
     expect(keys).toHaveLength(3);
     expect(keys[0]).toBe(keys[1]);
     expect(keys[2]).not.toBe(keys[1]);
+
+    await user.click(
+      within(card).getByRole("button", {
+        name: messages.billing.newBill.buttons.discardAndStartNew,
+      }),
+    );
+    await user.click(
+      within(await screen.findByRole("dialog")).getByRole("button", {
+        name: messages.billing.newBill.discardDialog.confirmButton,
+      }),
+    );
+    expect(
+      within(card).queryByTestId("new-bill-locked-banner"),
+    ).not.toBeInTheDocument();
+    await fillAndSubmit();
+    expect(keys).toHaveLength(4);
+    expect(keys[3]).not.toBe(keys[2]);
+  });
+
+  it("keeps unlocked draft idempotencyKey across navigation, renews key after Clear form, and tests reverse filter clearing + ambiguous past-day filter clearing + Retry 201", async () => {
+    const user = userEvent.setup();
+    const today = getCairoTodayDate();
+    const b1 = makeBranch(1, "BR1", "Downtown");
+    const manager = makeUser({
+      id: 1,
+      role: "manager",
+      defaultBranchId: 1,
+      branches: [b1],
+    });
+    const d1 = makeDoctor({ id: 1, name: "Dr. One" });
+    const keys: string[] = [];
+    let postMode: "400_then_ok" | "500_then_201" = "400_then_ok";
+    let preNavStep = 0;
+    let retryStep = 0;
+
+    installFetchMock(async (call) => {
+      if (call.url === "/api/auth/me") {
+        return jsonResponse(200, { user: manager });
+      }
+      if (call.url === "/api/branches") {
+        return jsonResponse(200, { branches: [b1], defaultBranchId: 1 });
+      }
+      if (call.url === "/api/billing/limits") {
+        return jsonResponse(200, { limits: { maxTransactionAmountEgp: 100_000 } });
+      }
+      if (call.url.startsWith("/api/doctors")) {
+        return jsonResponse(200, { doctors: [d1] });
+      }
+      if (call.url.startsWith("/api/reservations")) {
+        return jsonResponse(200, { reservations: [] });
+      }
+      if (call.url === "/api/transactions" && call.method === "POST") {
+        const body = JSON.parse(call.bodyText ?? "{}") as CreateTransactionPayload;
+        keys.push(body.idempotencyKey);
+        if (postMode === "400_then_ok") {
+          preNavStep += 1;
+          if (preNavStep === 1) {
+            return jsonResponse(400, {
+              error: {
+                code: "VALIDATION_ERROR",
+                message: "Bad amount",
+                details: { fieldErrors: { amount: ["amount must be a whole number of EGP"] } },
+              },
+            });
+          }
+          return jsonResponse(201, {
+            transaction: makeCreatedTransaction({
+              id: 801,
+              reference: "BR1-INV-2026-0801",
+              doctorId: 1,
+              paymentMethod: "cash",
+              businessDate: today,
+            }),
+          });
+        }
+        retryStep += 1;
+        if (retryStep === 1) {
+          return jsonResponse(500, {
+            error: { code: "INTERNAL_ERROR", message: "boom" },
+          });
+        }
+        return jsonResponse(201, {
+          transaction: makeCreatedTransaction({
+            id: 802,
+            reference: "BR1-INV-2026-0802",
+            doctorId: 1,
+            paymentMethod: "cash",
+            businessDate: today,
+          }),
+        });
+      }
+      if (call.url.startsWith("/api/transactions") && call.method === "GET") {
+        return jsonResponse(
+          200,
+          makeListResponse({
+            dateWindow: { earliestDate: null, latestDate: today },
+          }),
+        );
+      }
+      return jsonResponse(200, { status: "ok", database: "connected" });
+    });
+
+    render(
+      <MemoryRouter initialEntries={["/billing"]}>
+        <AppShell />
+      </MemoryRouter>,
+    );
+
+    let card = await waitForNewBillReady();
+    // Apply reverse filters: matching doctorId=1 (KEPT), mismatching paymentMethod=card (CLEARED), includeVoided=true (KEPT)
+    await user.selectOptions(
+      screen.getByLabelText(messages.billing.filters.doctorLabel),
+      "1",
+    );
+    await user.selectOptions(
+      screen.getByLabelText(messages.billing.filters.paymentMethodLabel),
+      "card",
+    );
+    await user.click(
+      screen.getByLabelText(messages.billing.filters.showVoidedLabel),
+    );
+
+    const fillDraft = async (targetCard: HTMLElement) => {
+      await user.selectOptions(
+        within(targetCard).getByLabelText(messages.billing.newBill.fields.doctor),
+        "1",
+      );
+      await user.type(
+        within(targetCard).getByLabelText(messages.billing.newBill.fields.amount),
+        "350",
+      );
+      await user.click(
+        within(targetCard).getByRole("radio", {
+          name: messages.billing.patientSources.clinic,
+        }),
+      );
+      await user.type(
+        within(targetCard).getByLabelText(
+          messages.billing.newBill.fields.clinicPercent,
+        ),
+        "20",
+      );
+      await user.click(
+        within(targetCard).getByRole("radio", {
+          name: messages.billing.paymentMethods.cash,
+        }),
+      );
+    };
+
+    await fillDraft(card);
+
+    // Trigger a known 400 error before navigation to capture the initial idempotencyKey
+    await user.click(
+      within(card).getByRole("button", {
+        name: messages.billing.newBill.buttons.saveBill,
+      }),
+    );
+    await user.click(
+      within(await screen.findByRole("dialog")).getByRole("button", {
+        name: messages.billing.newBill.confirmDialog.confirmButton,
+      }),
+    );
+    expect(keys).toHaveLength(1);
+
+    // Navigate to Reception and back -> unlocked draft keeps the exact same idempotencyKey
+    await user.click(
+      screen.getByRole("link", { name: messages.shell.receptionNavLink }),
+    );
+    await screen.findByRole("heading", { name: messages.reception.pageTitle });
+    await user.click(
+      screen.getByRole("link", { name: messages.shell.billingNavLink }),
+    );
+    card = await waitForNewBillReady();
+
+    // Success keeps the same key across navigation, clears paymentMethod="card", and preserves matching doctorId="1" and includeVoided=true
+    await user.click(
+      within(card).getByRole("button", {
+        name: messages.billing.newBill.buttons.saveBill,
+      }),
+    );
+    await user.click(
+      within(await screen.findByRole("dialog")).getByRole("button", {
+        name: messages.billing.newBill.confirmDialog.confirmButton,
+      }),
+    );
+    await within(card).findByTestId("new-bill-success-banner");
+    expect(
+      (screen.getByLabelText(messages.billing.filters.doctorLabel) as HTMLSelectElement).value,
+    ).toBe("1");
+    expect(
+      (screen.getByLabelText(messages.billing.filters.paymentMethodLabel) as HTMLSelectElement).value,
+    ).toBe("");
+    expect(
+      (screen.getByLabelText(messages.billing.filters.showVoidedLabel) as HTMLInputElement).checked,
+    ).toBe(true);
+
+    // Switch to past day + mismatching paymentMethod=card, fill form, Clear form -> renews key, then fill & trigger 500 ambiguous failure -> switches to today, clears card, keeps doctorId=1, Retry 201 succeeds with same key
+    await user.click(
+      screen.getByRole("button", { name: messages.billing.buttons.previousDay }),
+    );
+    await user.selectOptions(
+      screen.getByLabelText(messages.billing.filters.paymentMethodLabel),
+      "card",
+    );
+
+    await fillDraft(card);
+    await user.click(
+      within(card).getByRole("button", {
+        name: messages.billing.newBill.buttons.clearForm,
+      }),
+    );
+    await user.click(
+      within(await screen.findByRole("dialog")).getByRole("button", {
+        name: messages.billing.newBill.clearDialog.confirmButton,
+      }),
+    );
+
+    postMode = "500_then_201";
+    await fillDraft(card);
+    await user.click(
+      within(card).getByRole("button", {
+        name: messages.billing.newBill.buttons.saveBill,
+      }),
+    );
+    await user.click(
+      within(await screen.findByRole("dialog")).getByRole("button", {
+        name: messages.billing.newBill.confirmDialog.confirmButton,
+      }),
+    );
+
+    await within(card).findByTestId("new-bill-locked-banner");
+    expect(
+      (screen.getByLabelText(messages.billing.filters.dateLabel) as HTMLInputElement).value,
+    ).toBe(today);
+    expect(
+      (screen.getByLabelText(messages.billing.filters.doctorLabel) as HTMLSelectElement).value,
+    ).toBe("1");
+    expect(
+      (screen.getByLabelText(messages.billing.filters.paymentMethodLabel) as HTMLSelectElement).value,
+    ).toBe("");
+
+    await user.click(
+      within(card).getByRole("button", {
+        name: messages.billing.newBill.buttons.retry,
+      }),
+    );
+    await within(card).findByTestId("new-bill-success-banner");
+    expect(keys).toHaveLength(4);
+    expect(keys[1]).toBe(keys[0]); // Unlocked draft kept same key across Reception <-> Billing navigation
+    expect(keys[2]).not.toBe(keys[1]); // Success + Clear form renewed key
+    expect(keys[3]).toBe(keys[2]); // Retry 201 kept same key
   });
 });

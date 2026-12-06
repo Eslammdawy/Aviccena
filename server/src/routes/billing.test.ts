@@ -122,7 +122,9 @@ describe("GET /api/billing/limits", () => {
   });
 
   async function setupFixture(maxTransactionAmountEgp?: number) {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "avicenna-billing-limits-"));
+    const dir = fs.mkdtempSync(
+      path.join(os.tmpdir(), "avicenna-billing-limits-"),
+    );
     tempDirs.push(dir);
     const dbPath = path.join(dir, "billing.sqlite");
     const db = openDatabase(dbPath);
@@ -142,7 +144,16 @@ describe("GET /api/billing/limits", () => {
     db.prepare(
       `INSERT INTO users (username, password_hash, full_name, role, branch_id, must_change_password, active, created_at, updated_at)
        VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)`,
-    ).run("mgr_bill", "fast:MgrPass!123", "Manager Bill", "manager", null, 0, ts, ts);
+    ).run(
+      "mgr_bill",
+      "fast:MgrPass!123",
+      "Manager Bill",
+      "manager",
+      null,
+      0,
+      ts,
+      ts,
+    );
 
     const recId = Number(
       db
@@ -150,8 +161,16 @@ describe("GET /api/billing/limits", () => {
           `INSERT INTO users (username, password_hash, full_name, role, branch_id, must_change_password, active, created_at, updated_at)
            VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)`,
         )
-        .run("rec_bill", "fast:RecPass!123", "Rec Bill", "receptionist", b1, 0, ts, ts)
-        .lastInsertRowid,
+        .run(
+          "rec_bill",
+          "fast:RecPass!123",
+          "Rec Bill",
+          "receptionist",
+          b1,
+          0,
+          ts,
+          ts,
+        ).lastInsertRowid,
     );
     void recId;
 
@@ -189,76 +208,82 @@ describe("GET /api/billing/limits", () => {
     return { app, baseUrl: server.baseUrl };
   }
 
-  it("enforces auth, password-change gate, route-audit exemption, Cache-Control: no-store, and exact response keys for both roles", async () => {
-    const { app, baseUrl } = await setupFixture(250_000);
-    expect(findUnprotectedBranchRoutes(app)).toEqual([]);
-
-    // Unauthenticated -> 401
-    const unauthRes = await fetch(`${baseUrl}/api/billing/limits`, {
+  it("rejects unauthenticated requests with 401 UNAUTHENTICATED", async () => {
+    const { baseUrl } = await setupFixture(250_000);
+    const res = await fetch(`${baseUrl}/api/billing/limits`, {
       method: "GET",
     });
-    expect(unauthRes.status).toBe(401);
-    expect(await unauthRes.json()).toEqual({
+    expect(res.status).toBe(401);
+    expect(await res.json()).toEqual({
       error: {
         code: "UNAUTHENTICATED",
         message: "Authentication required",
       },
     });
+  });
 
-    // Password-change gate -> 403 PASSWORD_CHANGE_REQUIRED
+  it("enforces the must_change_password gate with 403 PASSWORD_CHANGE_REQUIRED", async () => {
+    const { baseUrl } = await setupFixture(250_000);
     const mustChangeCookie = await loginAs(
       baseUrl,
       "rec_must_change_bill",
       "RecPass!123",
     );
-    const mustChangeRes = await fetch(`${baseUrl}/api/billing/limits`, {
+    const res = await fetch(`${baseUrl}/api/billing/limits`, {
       method: "GET",
       headers: { cookie: mustChangeCookie },
     });
-    expect(mustChangeRes.status).toBe(403);
-    expect(await mustChangeRes.json()).toEqual({
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({
       error: {
         code: "PASSWORD_CHANGE_REQUIRED",
         message: "Password change required",
       },
     });
+  });
 
-    // Both receptionist and manager receive exact shape & Cache-Control: no-store
+  it("returns exact { limits: { maxTransactionAmountEgp } } shape and Cache-Control: no-store for receptionists", async () => {
+    const { baseUrl } = await setupFixture(250_000);
     const recCookie = await loginAs(baseUrl, "rec_bill", "RecPass!123");
+
+    const res = await fetch(`${baseUrl}/api/billing/limits`, {
+      method: "GET",
+      headers: { cookie: recCookie },
+    });
+    expect(res.status).toBe(200);
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    const body = (await res.json()) as {
+      limits: { maxTransactionAmountEgp: number };
+    };
+    expect(Object.keys(body)).toEqual(["limits"]);
+    expect(Object.keys(body.limits)).toEqual(["maxTransactionAmountEgp"]);
+    expect(body).toEqual({
+      limits: {
+        maxTransactionAmountEgp: 250_000,
+      },
+    });
+  });
+
+  it("returns exact { limits: { maxTransactionAmountEgp } } shape and Cache-Control: no-store for managers", async () => {
+    const { baseUrl } = await setupFixture(250_000);
     const mgrCookie = await loginAs(baseUrl, "mgr_bill", "MgrPass!123");
 
-    for (const cookie of [recCookie, mgrCookie]) {
-      const res = await fetch(`${baseUrl}/api/billing/limits`, {
-        method: "GET",
-        headers: { cookie },
-      });
-      expect(res.status).toBe(200);
-      expect(res.headers.get("cache-control")).toBe("no-store");
-      const body = (await res.json()) as {
-        limits: { maxTransactionAmountEgp: number };
-      };
-      expect(Object.keys(body)).toEqual(["limits"]);
-      expect(Object.keys(body.limits)).toEqual(["maxTransactionAmountEgp"]);
-      expect(body).toEqual({
-        limits: {
-          maxTransactionAmountEgp: 250_000,
-        },
-      });
-    }
-
-    // Unexpected query params rejected
-    const badQueryRes = await fetch(
-      `${baseUrl}/api/billing/limits?branchId=1`,
-      {
-        method: "GET",
-        headers: { cookie: recCookie },
-      },
-    );
-    expect(badQueryRes.status).toBe(400);
-    const badQueryBody = (await badQueryRes.json()) as {
-      error: { code: string };
+    const res = await fetch(`${baseUrl}/api/billing/limits`, {
+      method: "GET",
+      headers: { cookie: mgrCookie },
+    });
+    expect(res.status).toBe(200);
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    const body = (await res.json()) as {
+      limits: { maxTransactionAmountEgp: number };
     };
-    expect(badQueryBody.error.code).toBe("VALIDATION_ERROR");
+    expect(Object.keys(body)).toEqual(["limits"]);
+    expect(Object.keys(body.limits)).toEqual(["maxTransactionAmountEgp"]);
+    expect(body).toEqual({
+      limits: {
+        maxTransactionAmountEgp: 250_000,
+      },
+    });
   });
 
   it("uses DEFAULT_MAX_TRANSACTION_AMOUNT_EGP when not overridden", async () => {
@@ -275,5 +300,25 @@ describe("GET /api/billing/limits", () => {
         maxTransactionAmountEgp: DEFAULT_MAX_TRANSACTION_AMOUNT_EGP,
       },
     });
+  });
+
+  it("rejects unexpected query parameters such as branchId with 400 VALIDATION_ERROR", async () => {
+    const { baseUrl } = await setupFixture(250_000);
+    const recCookie = await loginAs(baseUrl, "rec_bill", "RecPass!123");
+
+    const res = await fetch(`${baseUrl}/api/billing/limits?branchId=1`, {
+      method: "GET",
+      headers: { cookie: recCookie },
+    });
+    expect(res.status).toBe(400);
+    const body = (await res.json()) as {
+      error: { code: string };
+    };
+    expect(body.error.code).toBe("VALIDATION_ERROR");
+  });
+
+  it("registers GET /api/billing/limits in NON_BRANCH_API_ROUTES so route-audit passes", async () => {
+    const { app } = await setupFixture(250_000);
+    expect(findUnprotectedBranchRoutes(app)).toEqual([]);
   });
 });
