@@ -2339,4 +2339,944 @@ describe("Doctor payouts recording and reversing (Step 4.6b)", () => {
       vi.useRealTimers();
     }
   });
+
+  it("shows visible missing-fields message linked via aria-describedby on Pay step 1 and removes it once both amount and method are valid", async () => {
+    const user = userEvent.setup();
+    const today = getCairoTodayDate();
+    const b1 = makeBranch(1, "BR1", "Downtown");
+    const recUser = makeUser({
+      id: 2,
+      role: "receptionist",
+      defaultBranchId: 1,
+      branches: [b1],
+    });
+
+    installFetchMock(async (call) => {
+      if (call.url === "/api/auth/me") {
+        return jsonResponse(200, { user: recUser });
+      }
+      if (call.url === "/api/branches") {
+        return jsonResponse(200, { branches: [b1], defaultBranchId: 1 });
+      }
+      if (call.url === "/api/billing/limits") {
+        return jsonResponse(200, { limits: { maxTransactionAmountEgp: 10_000 } });
+      }
+      if (call.url.startsWith("/api/payouts")) {
+        return jsonResponse(
+          200,
+          makePayoutsResponse({
+            balances: [makeBalance({ doctorId: 1, outstandingAmount: 600 })],
+            payouts: [],
+          }),
+        );
+      }
+      if (call.url.startsWith("/api/transactions")) {
+        return jsonResponse(200, makeTransactionsResponse());
+      }
+      return jsonResponse(200, { status: "ok", database: "connected" });
+    });
+
+    renderPayoutsApp();
+
+    await user.click(
+      await screen.findByRole("button", {
+        name: messages.payouts.balances.payButtonAriaLabel(
+          "Dr. Ahmed Hassan",
+          today,
+        ),
+      }),
+    );
+
+    const dialog = await screen.findByRole("dialog");
+    const payBtn = within(dialog).getByRole("button", {
+      name: messages.payouts.payDialog.payButton,
+    });
+    const amountInput = within(dialog).getByLabelText(
+      messages.payouts.payDialog.amountLabel,
+    );
+
+    // 1. Initial prefilled valid amount + no method: only "Choose a method"
+    expect(payBtn).toBeDisabled();
+    const initialDescId = payBtn.getAttribute("aria-describedby");
+    expect(initialDescId).toBeTruthy();
+    const initialDescEl = document.getElementById(initialDescId!)!;
+    expect(initialDescEl).toBeVisible();
+    expect(initialDescEl).toHaveTextContent(
+      messages.payouts.payDialog.missingMethod,
+    );
+    expect(initialDescEl).not.toHaveTextContent(
+      messages.payouts.payDialog.missingAmount,
+    );
+
+    // 2. Empty amount + no method: both "Enter an amount" and "Choose a method"
+    await user.clear(amountInput);
+    expect(payBtn).toBeDisabled();
+    const bothDescEl = document.getElementById(payBtn.getAttribute("aria-describedby")!)!;
+    expect(bothDescEl).toBeVisible();
+    expect(bothDescEl).toHaveTextContent(
+      messages.payouts.payDialog.missingAmount,
+    );
+    expect(bothDescEl).toHaveTextContent(
+      messages.payouts.payDialog.missingMethod,
+    );
+
+    // 3. Method chosen + empty amount: only "Enter an amount"
+    await user.click(within(dialog).getByRole("radio", { name: "Cash" }));
+    expect(payBtn).toBeDisabled();
+    const amountOnlyDescEl = document.getElementById(
+      payBtn.getAttribute("aria-describedby")!,
+    )!;
+    expect(amountOnlyDescEl).toBeVisible();
+    expect(amountOnlyDescEl).toHaveTextContent(
+      messages.payouts.payDialog.missingAmount,
+    );
+    expect(amountOnlyDescEl).not.toHaveTextContent(
+      messages.payouts.payDialog.missingMethod,
+    );
+
+    // 4. Valid amount + chosen method: Pay enabled, aria-describedby removed, missing message gone
+    await user.type(amountInput, "300");
+    expect(payBtn).toBeEnabled();
+    expect(payBtn).not.toHaveAttribute("aria-describedby");
+    expect(
+      within(dialog).queryByText(
+        new RegExp(
+          `${messages.payouts.payDialog.missingAmount}|${messages.payouts.payDialog.missingMethod}`,
+        ),
+      ),
+    ).not.toBeInTheDocument();
+  });
+
+  it("renders Pay dialog (both steps, every error and lock state), Reverse dialog, and every Payouts live-region announcement with zero 'bill' or 'Void reason' text, and Billing void dialog/announcements with zero 'payout' or 'Reversal reason' text", async () => {
+    const user = userEvent.setup();
+    const today = getCairoTodayDate();
+    const b1 = makeBranch(1, "BR1", "Downtown");
+
+    const assertPayoutTextClean = (text: string, label: string): void => {
+      const withoutCashContextLine = text.replaceAll(
+        messages.payouts.totals.cashReceivedLabel,
+        "",
+      );
+      expect(withoutCashContextLine, `${label} contains 'bill'`).not.toMatch(
+        /\bbills?\b/i,
+      );
+      expect(
+        withoutCashContextLine,
+        `${label} contains 'Void reason'`,
+      ).not.toMatch(/void reason/i);
+    };
+
+    const assertBillingTextClean = (text: string, label: string): void => {
+      expect(text, `${label} contains 'payout'`).not.toMatch(/\bpayouts?\b/i);
+      expect(text, `${label} contains 'Reversal reason'`).not.toMatch(
+        /reversal reason/i,
+      );
+    };
+
+    // --- PART 1: Payouts screen, Pay dialog, Reverse dialog, and all live announcements ---
+    let mgrUser = makeUser({
+      id: 1,
+      role: "manager",
+      defaultBranchId: 1,
+      branches: [b1],
+    });
+    let balancesList: DoctorPayoutBalance[] = [
+      makeBalance({
+        doctorId: 1,
+        doctorName: "Dr. OverLimit",
+        owedAmount: 1500,
+        paidAmount: 0,
+        outstandingAmount: 1500,
+      }),
+      makeBalance({
+        doctorId: 2,
+        doctorName: "Dr. Normal",
+        owedAmount: 500,
+        paidAmount: 0,
+        outstandingAmount: 500,
+      }),
+    ];
+    let payoutsList: ManagerPayoutListItem[] = [
+      makeManagerPayout({
+        id: 10,
+        reference: "BR1-PAY-2026-0010",
+        doctorId: 2,
+        doctorName: "Dr. Normal",
+        amount: 200,
+        method: "cash",
+        reversed: false,
+      }),
+    ];
+    let getPayoutsMode: "ok" | "fail_once" = "ok";
+    let payoutGetDeferred: ReturnType<typeof createDeferred<Response>> | null =
+      null;
+    let postPayMode:
+      | "validation_cap"
+      | "exceeds_balance"
+      | "ambiguous_500"
+      | "key_reused"
+      | "doctor_not_found"
+      | "date_out_of_window"
+      | "success_201" = "validation_cap";
+    let reverseMode:
+      | "validation_reason"
+      | "clock_conflict"
+      | "ambiguous_500"
+      | "already_reversed"
+      | "success_200"
+      | "manager_only" = "validation_reason";
+
+    installFetchMock(async (call) => {
+      if (call.url === "/api/auth/me") {
+        return jsonResponse(200, { user: mgrUser });
+      }
+      if (call.url === "/api/branches") {
+        return jsonResponse(200, { branches: [b1], defaultBranchId: 1 });
+      }
+      if (call.url === "/api/billing/limits") {
+        return jsonResponse(200, { limits: { maxTransactionAmountEgp: 1000 } });
+      }
+      if (call.url.startsWith("/api/payouts?") && call.method === "GET") {
+        if (payoutGetDeferred !== null) {
+          const pending = payoutGetDeferred;
+          payoutGetDeferred = null;
+          return pending.promise;
+        }
+        if (getPayoutsMode === "fail_once") {
+          getPayoutsMode = "ok";
+          return jsonResponse(500, {
+            error: { code: "INTERNAL_ERROR", message: "Reload error" },
+          });
+        }
+        return jsonResponse(
+          200,
+          makePayoutsResponse({
+            balances: balancesList,
+            payouts: payoutsList,
+          }),
+        );
+      }
+      if (call.url === "/api/payouts" && call.method === "POST") {
+        if (postPayMode === "validation_cap") {
+          return jsonResponse(400, {
+            error: {
+              code: "VALIDATION_ERROR",
+              message: "Request validation failed",
+              details: {
+                fieldErrors: { amount: ["amount cannot exceed 900 EGP"] },
+                maxAmountEgp: 900,
+              },
+            },
+          });
+        }
+        if (postPayMode === "exceeds_balance") {
+          balancesList = [
+            makeBalance({
+              doctorId: 1,
+              doctorName: "Dr. OverLimit",
+              owedAmount: 1500,
+              paidAmount: 1100,
+              outstandingAmount: 400,
+            }),
+            balancesList[1]!,
+          ];
+          return jsonResponse(409, {
+            error: {
+              code: "PAYOUT_EXCEEDS_BALANCE",
+              message: "Exceeds",
+              details: { outstandingAmount: 400 },
+            },
+          });
+        }
+        if (postPayMode === "ambiguous_500") {
+          payoutsList = [
+            makeManagerPayout({
+              id: 30,
+              reference: "BR1-PAY-2026-0030",
+              doctorId: 1,
+              doctorName: "Dr. OverLimit",
+              amount: 300,
+              method: "cash",
+              reversed: false,
+            }),
+            ...payoutsList,
+          ];
+          return jsonResponse(500, {
+            error: { code: "INTERNAL_ERROR", message: "Boom" },
+          });
+        }
+        if (postPayMode === "key_reused") {
+          return jsonResponse(409, {
+            error: { code: "IDEMPOTENCY_KEY_REUSED", message: "Reused" },
+          });
+        }
+        if (postPayMode === "doctor_not_found") {
+          return jsonResponse(404, {
+            error: { code: "DOCTOR_NOT_FOUND", message: "Missing" },
+          });
+        }
+        if (postPayMode === "date_out_of_window") {
+          return jsonResponse(403, {
+            error: { code: "DATE_OUT_OF_WINDOW", message: "Window" },
+          });
+        }
+        return jsonResponse(201, {
+          payout: {
+            id: 31,
+            reference: "BR1-PAY-2026-0031",
+            doctorId: 2,
+            forDate: today,
+            amount: 500,
+            method: "cash",
+            createdAt: `${today}T12:20:00+02:00`,
+          },
+        });
+      }
+      if (call.url.startsWith("/api/payouts/") && call.url.endsWith("/reverse")) {
+        if (reverseMode === "validation_reason") {
+          return jsonResponse(400, {
+            error: {
+              code: "VALIDATION_ERROR",
+              message: "Invalid",
+              details: {
+                fieldErrors: { reason: ["Void reason is required"] },
+              },
+            },
+          });
+        }
+        if (reverseMode === "clock_conflict") {
+          return jsonResponse(409, {
+            error: { code: "PAYOUT_CLOCK_CONFLICT", message: "Clock" },
+          });
+        }
+        if (reverseMode === "ambiguous_500") {
+          return jsonResponse(500, {
+            error: { code: "INTERNAL_ERROR", message: "Boom" },
+          });
+        }
+        if (reverseMode === "already_reversed") {
+          return jsonResponse(409, {
+            error: { code: "PAYOUT_ALREADY_REVERSED", message: "Already" },
+          });
+        }
+        if (reverseMode === "manager_only") {
+          mgrUser = makeUser({
+            id: 1,
+            role: "receptionist",
+            defaultBranchId: 1,
+            branches: [b1],
+          });
+          return jsonResponse(403, {
+            error: { code: "MANAGER_ONLY", message: "Manager only" },
+          });
+        }
+        return jsonResponse(200, {
+          payout: {
+            id: 10,
+            reference: "BR1-PAY-2026-0010",
+            reversedAt: `${today}T12:30:00+02:00`,
+          },
+        });
+      }
+      if (call.url.startsWith("/api/transactions")) {
+        return jsonResponse(200, makeTransactionsResponse());
+      }
+      return jsonResponse(200, { status: "ok", database: "connected" });
+    });
+
+    const payoutsView = renderPayoutsApp();
+
+    await screen.findByRole("button", {
+      name: messages.payouts.balances.payButtonAriaLabel("Dr. OverLimit", today),
+    });
+    assertPayoutTextClean(
+      screen.getByRole("main").textContent ?? "",
+      "Payouts screen initial",
+    );
+    assertPayoutTextClean(getLiveStatusText(), "Payouts loaded announcement");
+
+    // Open Pay dialog on OverLimit doctor (1500 > 1000 limit)
+    await user.click(
+      screen.getByRole("button", {
+        name: messages.payouts.balances.payButtonAriaLabel("Dr. OverLimit", today),
+      }),
+    );
+    const payDialog = await screen.findByRole("dialog");
+    assertPayoutTextClean(payDialog.textContent ?? "", "Pay dialog over-limit prefill");
+
+    const amt = within(payDialog).getByLabelText(
+      messages.payouts.payDialog.amountLabel,
+    );
+    await user.clear(amt);
+    await user.tab();
+    assertPayoutTextClean(payDialog.textContent ?? "", "Pay dialog required error");
+
+    await user.type(amt, "12.5");
+    assertPayoutTextClean(payDialog.textContent ?? "", "Pay dialog decimal error");
+
+    await user.clear(amt);
+    await user.type(amt, "-5");
+    assertPayoutTextClean(payDialog.textContent ?? "", "Pay dialog invalid format error");
+
+    await user.clear(amt);
+    await user.type(amt, "0");
+    assertPayoutTextClean(payDialog.textContent ?? "", "Pay dialog zero error");
+
+    await user.clear(amt);
+    await user.type(amt, "1600");
+    assertPayoutTextClean(payDialog.textContent ?? "", "Pay dialog over-balance error");
+
+    await user.clear(amt);
+    await user.type(amt, "300");
+    await user.click(within(payDialog).getByRole("radio", { name: "Cash" }));
+    await user.click(
+      within(payDialog).getByRole("button", {
+        name: messages.payouts.payDialog.payButton,
+      }),
+    );
+
+    // Step 2 confirmation
+    assertPayoutTextClean(payDialog.textContent ?? "", "Pay dialog step 2 confirm");
+
+    // Server VALIDATION_ERROR (maxAmountEgp)
+    postPayMode = "validation_cap";
+    await user.click(
+      within(payDialog).getByRole("button", {
+        name: messages.payouts.payDialog.confirmButton,
+      }),
+    );
+    await waitFor(() => {
+      expect(payDialog).toHaveTextContent("900 EGP");
+    });
+    assertPayoutTextClean(payDialog.textContent ?? "", "Pay dialog server VALIDATION_ERROR");
+
+    // Server PAYOUT_EXCEEDS_BALANCE (type 500 > new 400)
+    const amtAfterCap = within(payDialog).getByLabelText(
+      messages.payouts.payDialog.amountLabel,
+    );
+    await user.clear(amtAfterCap);
+    await user.type(amtAfterCap, "500");
+    await user.click(
+      within(payDialog).getByRole("button", {
+        name: messages.payouts.payDialog.payButton,
+      }),
+    );
+    postPayMode = "exceeds_balance";
+    await user.click(
+      within(payDialog).getByRole("button", {
+        name: messages.payouts.payDialog.confirmButton,
+      }),
+    );
+    await waitFor(() => {
+      expect(within(payDialog).getByTestId("payout-form-error")).toBeInTheDocument();
+    });
+    assertPayoutTextClean(payDialog.textContent ?? "", "Pay dialog PAYOUT_EXCEEDS_BALANCE");
+
+    // Server 500 ambiguous lock + matching locked hint + announcements
+    const amtAfterExceeds = within(payDialog).getByLabelText(
+      messages.payouts.payDialog.amountLabel,
+    );
+    await user.clear(amtAfterExceeds);
+    await user.type(amtAfterExceeds, "300");
+    await user.click(
+      within(payDialog).getByRole("button", {
+        name: messages.payouts.payDialog.payButton,
+      }),
+    );
+    postPayMode = "ambiguous_500";
+    await user.click(
+      within(payDialog).getByRole("button", {
+        name: messages.payouts.payDialog.confirmButton,
+      }),
+    );
+    await within(payDialog).findByTestId("payout-matching-locked-hint");
+    assertPayoutTextClean(payDialog.textContent ?? "", "Pay dialog ambiguous lock + matching hint");
+    assertPayoutTextClean(getLiveStatusText(), "Pay dialog ambiguous/matching announcement");
+
+    // Discard confirmation -> checking balance loading -> failed reload lock -> retry reload -> reset hint
+    await user.click(
+      within(payDialog).getByRole("button", {
+        name: messages.payouts.payDialog.discardButton,
+      }),
+    );
+    assertPayoutTextClean(payDialog.textContent ?? "", "Pay dialog discard confirm");
+
+    const deferredCheck = createDeferred<Response>();
+    payoutGetDeferred = deferredCheck;
+    await user.click(
+      within(payDialog).getByRole("button", {
+        name: messages.payouts.payDialog.discardButton,
+      }),
+    );
+    await within(payDialog).findByTestId("payout-checking-balance");
+    assertPayoutTextClean(payDialog.textContent ?? "", "Pay dialog checking balance");
+
+    deferredCheck.resolve(
+      jsonResponse(500, { error: { code: "INTERNAL_ERROR", message: "Fail" } }),
+    );
+    await waitFor(() => {
+      expect(payDialog).toHaveTextContent(messages.payouts.payDialog.reloadFailedTitle);
+    });
+    assertPayoutTextClean(payDialog.textContent ?? "", "Pay dialog checking reload failed");
+
+    await user.click(
+      within(payDialog).getByRole("button", {
+        name: messages.payouts.payDialog.retryReloadButton,
+      }),
+    );
+    await within(payDialog).findByTestId("payout-matching-reset-hint");
+    assertPayoutTextClean(payDialog.textContent ?? "", "Pay dialog reset with matching hint");
+
+    // IDEMPOTENCY_KEY_REUSED (balance > 0)
+    postPayMode = "key_reused";
+    await user.click(within(payDialog).getByRole("radio", { name: "Cash" }));
+    await user.click(
+      within(payDialog).getByRole("button", {
+        name: messages.payouts.payDialog.payButton,
+      }),
+    );
+    await user.click(
+      within(payDialog).getByRole("button", {
+        name: messages.payouts.payDialog.confirmButton,
+      }),
+    );
+    await within(payDialog).findByTestId("payout-reset-notice");
+    assertPayoutTextClean(payDialog.textContent ?? "", "Pay dialog IDEMPOTENCY_KEY_REUSED reset");
+    assertPayoutTextClean(getLiveStatusText(), "Pay dialog IDEMPOTENCY_KEY_REUSED announcement");
+
+    // IDEMPOTENCY_KEY_REUSED (balance drops to 0 -> already covered close)
+    balancesList = [
+      makeBalance({ doctorId: 1, doctorName: "Dr. OverLimit", outstandingAmount: 0 }),
+      balancesList[1]!,
+    ];
+    await user.click(within(payDialog).getByRole("radio", { name: "Cash" }));
+    await user.click(
+      within(payDialog).getByRole("button", {
+        name: messages.payouts.payDialog.payButton,
+      }),
+    );
+    await user.click(
+      within(payDialog).getByRole("button", {
+        name: messages.payouts.payDialog.confirmButton,
+      }),
+    );
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+    assertPayoutTextClean(screen.getByRole("alert").textContent ?? "", "Pay already covered notice");
+    assertPayoutTextClean(getLiveStatusText(), "Pay already covered announcement");
+
+    // DOCTOR_NOT_FOUND
+    await user.click(
+      screen.getByRole("button", {
+        name: messages.payouts.balances.payButtonAriaLabel("Dr. Normal", today),
+      }),
+    );
+    const payDialog2 = await screen.findByRole("dialog");
+    postPayMode = "doctor_not_found";
+    await user.click(within(payDialog2).getByRole("radio", { name: "Cash" }));
+    await user.click(
+      within(payDialog2).getByRole("button", {
+        name: messages.payouts.payDialog.payButton,
+      }),
+    );
+    await user.click(
+      within(payDialog2).getByRole("button", {
+        name: messages.payouts.payDialog.confirmButton,
+      }),
+    );
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+    assertPayoutTextClean(screen.getByRole("alert").textContent ?? "", "Pay DOCTOR_NOT_FOUND notice");
+    assertPayoutTextClean(getLiveStatusText(), "Pay DOCTOR_NOT_FOUND announcement");
+
+    // DATE_OUT_OF_WINDOW
+    await user.click(
+      screen.getByRole("button", {
+        name: messages.payouts.balances.payButtonAriaLabel("Dr. Normal", today),
+      }),
+    );
+    const payDialog3 = await screen.findByRole("dialog");
+    postPayMode = "date_out_of_window";
+    await user.click(within(payDialog3).getByRole("radio", { name: "Cash" }));
+    await user.click(
+      within(payDialog3).getByRole("button", {
+        name: messages.payouts.payDialog.payButton,
+      }),
+    );
+    await user.click(
+      within(payDialog3).getByRole("button", {
+        name: messages.payouts.payDialog.confirmButton,
+      }),
+    );
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+    assertPayoutTextClean(screen.getByRole("alert").textContent ?? "", "Pay DATE_OUT_OF_WINDOW notice");
+    assertPayoutTextClean(getLiveStatusText(), "Pay DATE_OUT_OF_WINDOW announcement");
+
+    // 201 recorded announcement
+    await user.click(
+      screen.getByRole("button", {
+        name: messages.payouts.balances.payButtonAriaLabel("Dr. Normal", today),
+      }),
+    );
+    const payDialog4 = await screen.findByRole("dialog");
+    postPayMode = "success_201";
+    await user.click(within(payDialog4).getByRole("radio", { name: "Cash" }));
+    await user.click(
+      within(payDialog4).getByRole("button", {
+        name: messages.payouts.payDialog.payButton,
+      }),
+    );
+    await user.click(
+      within(payDialog4).getByRole("button", {
+        name: messages.payouts.payDialog.confirmButton,
+      }),
+    );
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+    assertPayoutTextClean(getLiveStatusText(), "Pay recorded announcement");
+
+    // Reverse dialog: client validations, server VALIDATION_ERROR, PAYOUT_CLOCK_CONFLICT, 500 ambiguous, 200 reversed, ALREADY_REVERSED, MANAGER_ONLY
+    await user.click(
+      screen.getByRole("button", {
+        name: messages.payouts.list.reverseButtonAriaLabel("BR1-PAY-2026-0010"),
+      }),
+    );
+    const revDialog = await screen.findByRole("dialog");
+    assertPayoutTextClean(revDialog.textContent ?? "", "Reverse dialog initial");
+
+    const revReason = within(revDialog).getByLabelText(
+      messages.payouts.reverseDialog.reasonLabel,
+    );
+    await user.click(revReason);
+    await user.tab();
+    assertPayoutTextClean(revDialog.textContent ?? "", "Reverse dialog required error");
+
+    await user.type(revReason, "ab");
+    assertPayoutTextClean(revDialog.textContent ?? "", "Reverse dialog short error");
+
+    await user.clear(revReason);
+    await user.type(revReason, "12345");
+    assertPayoutTextClean(revDialog.textContent ?? "", "Reverse dialog no-letter error");
+
+    await user.clear(revReason);
+    await user.type(revReason, "Call 01012345678");
+    assertPayoutTextClean(revDialog.textContent ?? "", "Reverse dialog digit-run error");
+
+    await user.clear(revReason);
+    await user.type(revReason, "Wrong payout entry");
+    reverseMode = "validation_reason";
+    await user.click(
+      within(revDialog).getByRole("button", {
+        name: messages.payouts.reverseDialog.confirmButton,
+      }),
+    );
+    await waitFor(() => {
+      expect(revDialog).toHaveTextContent(
+        messages.payouts.reversalReasonMessages.required,
+      );
+    });
+    assertPayoutTextClean(revDialog.textContent ?? "", "Reverse dialog server VALIDATION_ERROR");
+
+    reverseMode = "clock_conflict";
+    await user.click(
+      within(revDialog).getByRole("button", {
+        name: messages.payouts.reverseDialog.confirmButton,
+      }),
+    );
+    await waitFor(() => {
+      expect(revDialog).toHaveTextContent(messages.errors.PAYOUT_CLOCK_CONFLICT);
+    });
+    assertPayoutTextClean(revDialog.textContent ?? "", "Reverse dialog PAYOUT_CLOCK_CONFLICT");
+
+    reverseMode = "ambiguous_500";
+    await user.click(
+      within(revDialog).getByRole("button", {
+        name: messages.payouts.reverseDialog.confirmButton,
+      }),
+    );
+    await within(revDialog).findByTestId("reverse-ambiguous");
+    assertPayoutTextClean(revDialog.textContent ?? "", "Reverse dialog ambiguous 500");
+
+    reverseMode = "success_200";
+    await user.click(
+      within(revDialog).getByRole("button", {
+        name: messages.payouts.reverseDialog.retryButton,
+      }),
+    );
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+    assertPayoutTextClean(getLiveStatusText(), "Reverse 200 announcement");
+
+    // Reopen to check PAYOUT_ALREADY_REVERSED and MANAGER_ONLY
+    await user.click(
+      screen.getByRole("button", {
+        name: messages.payouts.list.reverseButtonAriaLabel("BR1-PAY-2026-0010"),
+      }),
+    );
+    const revDialog2 = await screen.findByRole("dialog");
+    await user.type(
+      within(revDialog2).getByLabelText(
+        messages.payouts.reverseDialog.reasonLabel,
+      ),
+      "Already reversed test",
+    );
+    reverseMode = "already_reversed";
+    await user.click(
+      within(revDialog2).getByRole("button", {
+        name: messages.payouts.reverseDialog.confirmButton,
+      }),
+    );
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+    assertPayoutTextClean(screen.getByRole("alert").textContent ?? "", "Reverse ALREADY_REVERSED notice");
+    assertPayoutTextClean(getLiveStatusText(), "Reverse ALREADY_REVERSED announcement");
+
+    await user.click(
+      screen.getByRole("button", {
+        name: messages.payouts.list.reverseButtonAriaLabel("BR1-PAY-2026-0010"),
+      }),
+    );
+    const revDialog3 = await screen.findByRole("dialog");
+    await user.type(
+      within(revDialog3).getByLabelText(
+        messages.payouts.reverseDialog.reasonLabel,
+      ),
+      "Manager only test",
+    );
+    reverseMode = "manager_only";
+    await user.click(
+      within(revDialog3).getByRole("button", {
+        name: messages.payouts.reverseDialog.confirmButton,
+      }),
+    );
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+    assertPayoutTextClean(screen.getByRole("alert").textContent ?? "", "Reverse MANAGER_ONLY notice");
+    assertPayoutTextClean(getLiveStatusText(), "Reverse MANAGER_ONLY announcement");
+
+    payoutsView.unmount();
+
+    // --- PART 2: Billing Void dialog & announcements never contain 'payout' or 'Reversal reason' ---
+    const billingMgr = makeUser({
+      id: 1,
+      role: "manager",
+      defaultBranchId: 1,
+      branches: [b1],
+    });
+    let voidMode:
+      | "validation"
+      | "clock_conflict"
+      | "ambiguous_500"
+      | "already_voided"
+      | "success_200" = "validation";
+
+    installFetchMock(async (call) => {
+      if (call.url === "/api/auth/me") {
+        return jsonResponse(200, { user: billingMgr });
+      }
+      if (call.url === "/api/branches") {
+        return jsonResponse(200, { branches: [b1], defaultBranchId: 1 });
+      }
+      if (call.url === "/api/billing/limits") {
+        return jsonResponse(200, { limits: { maxTransactionAmountEgp: 10_000 } });
+      }
+      if (call.url.startsWith("/api/doctors")) {
+        return jsonResponse(200, {
+          doctors: [
+            { id: 1, name: "Dr. Ahmed Hassan", specialty: "Cardiology", active: true },
+          ],
+        });
+      }
+      if (call.url.startsWith("/api/transactions/101/void") && call.method === "POST") {
+        if (voidMode === "validation") {
+          return jsonResponse(400, {
+            error: {
+              code: "VALIDATION_ERROR",
+              message: "Invalid",
+              details: { fieldErrors: { reason: ["Void reason is required"] } },
+            },
+          });
+        }
+        if (voidMode === "clock_conflict") {
+          return jsonResponse(409, {
+            error: { code: "VOID_CLOCK_CONFLICT", message: "Clock" },
+          });
+        }
+        if (voidMode === "ambiguous_500") {
+          return jsonResponse(500, {
+            error: { code: "INTERNAL_ERROR", message: "Boom" },
+          });
+        }
+        if (voidMode === "already_voided") {
+          return jsonResponse(409, {
+            error: { code: "ALREADY_VOIDED", message: "Already" },
+          });
+        }
+        return jsonResponse(200, {
+          transaction: {
+            id: 101,
+            reference: "BR1-INV-2026-0001",
+            voidedAt: `${today}T15:00:00+02:00`,
+          },
+        });
+      }
+      if (call.url.startsWith("/api/transactions")) {
+        return jsonResponse(200, {
+          transactions: [
+            {
+              id: 101,
+              reference: "BR1-INV-2026-0001",
+              branchId: 1,
+              doctorId: 1,
+              reservationId: null,
+              reservationReference: null,
+              businessDate: today,
+              amount: 1000,
+              clinicAmount: 300,
+              platformAmount: 0,
+              doctorAmount: 700,
+              clinicRateBp: 3000,
+              platformRateBp: 0,
+              doctorRateBp: 7000,
+              patientSource: "clinic",
+              paymentMethod: "cash",
+              createdAt: `${today}T14:00:00+02:00`,
+              voided: false,
+              voidedAt: null,
+              voidReason: null,
+            },
+          ],
+          nextBeforeId: null,
+          summary: makeTransactionsSummary(1000),
+          dateWindow: { earliestDate: null, latestDate: today },
+        });
+      }
+      return jsonResponse(200, { status: "ok", database: "connected" });
+    });
+
+    render(
+      <MemoryRouter initialEntries={["/billing"]}>
+        <AppShell />
+      </MemoryRouter>,
+    );
+
+    await user.click(
+      await screen.findByRole("button", {
+        name: messages.billing.list.voidButtonAriaLabel("BR1-INV-2026-0001"),
+      }),
+    );
+
+    const voidDialog = await screen.findByRole("dialog");
+    assertBillingTextClean(voidDialog.textContent ?? "", "Void dialog initial");
+
+    const voidReason = within(voidDialog).getByLabelText(
+      messages.billing.voidDialog.reasonLabel,
+    );
+    await user.click(voidReason);
+    await user.tab();
+    assertBillingTextClean(voidDialog.textContent ?? "", "Void dialog required error");
+
+    await user.type(voidReason, "ab");
+    assertBillingTextClean(voidDialog.textContent ?? "", "Void dialog short error");
+
+    await user.clear(voidReason);
+    await user.type(voidReason, "Call 01012345678");
+    assertBillingTextClean(voidDialog.textContent ?? "", "Void dialog digit-run error");
+
+    await user.clear(voidReason);
+    await user.type(voidReason, "Wrong entry test");
+    voidMode = "validation";
+    await user.click(
+      within(voidDialog).getByRole("button", {
+        name: messages.billing.voidDialog.confirmButton,
+      }),
+    );
+    await waitFor(() => {
+      expect(voidDialog).toHaveTextContent(
+        messages.billing.voidReasonMessages.required,
+      );
+    });
+    assertBillingTextClean(voidDialog.textContent ?? "", "Void dialog server VALIDATION_ERROR");
+
+    voidMode = "clock_conflict";
+    await user.click(
+      within(voidDialog).getByRole("button", {
+        name: messages.billing.voidDialog.confirmButton,
+      }),
+    );
+    await waitFor(() => {
+      expect(voidDialog).toHaveTextContent(messages.errors.VOID_CLOCK_CONFLICT);
+    });
+    assertBillingTextClean(voidDialog.textContent ?? "", "Void dialog VOID_CLOCK_CONFLICT");
+
+    voidMode = "ambiguous_500";
+    await user.click(
+      within(voidDialog).getByRole("button", {
+        name: messages.billing.voidDialog.confirmButton,
+      }),
+    );
+    await within(voidDialog).findByTestId("void-ambiguous");
+    assertBillingTextClean(voidDialog.textContent ?? "", "Void dialog ambiguous 500");
+
+    voidMode = "already_voided";
+    await user.click(
+      within(voidDialog).getByRole("button", {
+        name: messages.billing.voidDialog.retryButton,
+      }),
+    );
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+    assertBillingTextClean(screen.getByRole("alert").textContent ?? "", "Void ALREADY_VOIDED notice");
+    const voidAlreadyAnnouncementEl = document.querySelector(
+      'div[aria-live="polite"].sr-only',
+    );
+    expect(voidAlreadyAnnouncementEl?.textContent).toBe(
+      messages.errors.ALREADY_VOIDED,
+    );
+    assertBillingTextClean(
+      voidAlreadyAnnouncementEl?.textContent ?? "",
+      "Void ALREADY_VOIDED announcement",
+    );
+
+    await user.click(
+      screen.getByRole("button", {
+        name: messages.billing.list.voidButtonAriaLabel("BR1-INV-2026-0001"),
+      }),
+    );
+    const voidDialog2 = await screen.findByRole("dialog");
+    await user.type(
+      within(voidDialog2).getByLabelText(
+        messages.billing.voidDialog.reasonLabel,
+      ),
+      "Duplicate entry",
+    );
+    voidMode = "success_200";
+    await user.click(
+      within(voidDialog2).getByRole("button", {
+        name: messages.billing.voidDialog.confirmButton,
+      }),
+    );
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+    const voidedAnnouncementEl = document.querySelector(
+      'div[aria-live="polite"].sr-only',
+    );
+    assertBillingTextClean(
+      voidedAnnouncementEl?.textContent ?? "",
+      "Void 200 announcement",
+    );
+    expect(voidedAnnouncementEl?.textContent).toBe(
+      "Bill BR1-INV-2026-0001 voided.",
+    );
+  }, 25_000);
 });
