@@ -423,12 +423,13 @@ describe("Reservation reference generation, immediate transactions, and insertRe
 
   it("refuses unknown, invalid, or malformed stored branch codes with generic errors containing no raw code data (500 INTERNAL_ERROR via errorHandler)", () => {
     const { db, br1Id } = setupMigratedFixture();
+    const fixedNow = () => new Date("2026-12-03T10:00:00Z");
 
     // Unknown branchId and invalid branchId values
     for (const badId of [999999, 0, -1, 1.5, Number.NaN]) {
       expect(() =>
         runImmediateTransaction(db, () =>
-          generateReservationReference(db, { branchId: badId }),
+          generateReservationReference(db, { branchId: badId, now: fixedNow }),
         ),
       ).toThrow();
     }
@@ -443,7 +444,7 @@ describe("Reservation reference generation, immediate transactions, and insertRe
       let caught: unknown;
       try {
         runImmediateTransaction(preDb, () =>
-          generateReservationReference(preDb, { branchId }),
+          generateReservationReference(preDb, { branchId, now: fixedNow }),
         );
       } catch (err) {
         caught = err;
@@ -501,16 +502,21 @@ describe("Reservation reference generation, immediate transactions, and insertRe
 
   it("enforces runImmediateTransaction boundaries: rejects outside tx, deferred BEGIN, nesting, and async callbacks", async () => {
     const { db, br1Id, docBr1Id, userId } = setupMigratedFixture();
+    const fixedNow = () => new Date("2026-12-03T10:00:00Z");
 
     // Outside any transaction
-    expect(() => generateReservationReference(db, { branchId: br1Id })).toThrow(
+    expect(() =>
+      generateReservationReference(db, { branchId: br1Id, now: fixedNow }),
+    ).toThrow(
       /runImmediateTransaction/i,
     );
 
     // Inside deferred BEGIN (must be rejected because write lock is not guaranteed up front)
     db.exec("BEGIN");
     try {
-      expect(() => generateReservationReference(db, { branchId: br1Id })).toThrow(
+      expect(() =>
+        generateReservationReference(db, { branchId: br1Id, now: fixedNow }),
+      ).toThrow(
         /runImmediateTransaction/i,
       );
       expect(() =>
@@ -524,13 +530,16 @@ describe("Reservation reference generation, immediate transactions, and insertRe
 
     // Inside better-sqlite3 db.transaction() (deferred by default)
     const deferredTx = db.transaction(() => {
-      generateReservationReference(db, { branchId: br1Id });
+      generateReservationReference(db, { branchId: br1Id, now: fixedNow });
     });
     expect(() => deferredTx()).toThrow(/runImmediateTransaction/i);
 
     // Nested runImmediateTransaction inside runImmediateTransaction throws without corrupting outer tx
     const outerResult = runImmediateTransaction(db, () => {
-      const gen = generateReservationReference(db, { branchId: br1Id });
+      const gen = generateReservationReference(db, {
+        branchId: br1Id,
+        now: fixedNow,
+      });
       expect(() =>
         runImmediateTransaction(db, () => "inner"),
       ).toThrow(/Nested transactions are not allowed/i);
@@ -549,7 +558,7 @@ describe("Reservation reference generation, immediate transactions, and insertRe
     // Async callback is rejected synchronously and rolls back pre-await mutations
     expect(() =>
       runImmediateTransaction(db, (async () => {
-        generateReservationReference(db, { branchId: br1Id });
+        generateReservationReference(db, { branchId: br1Id, now: fixedNow });
         await Promise.resolve();
         return "async";
       }) as unknown as () => string),
@@ -561,7 +570,7 @@ describe("Reservation reference generation, immediate transactions, and insertRe
       .prepare(
         "SELECT last_number FROM counters WHERE branch_id = ? AND entity = 'reservation' AND year = ?",
       )
-      .get(br1Id, new Date().getFullYear()) as { last_number: number } | undefined;
+      .get(br1Id, 2026) as { last_number: number } | undefined;
     expect(counterRow?.last_number).toBe(1);
   });
 

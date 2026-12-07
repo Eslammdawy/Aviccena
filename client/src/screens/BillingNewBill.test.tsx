@@ -1126,6 +1126,7 @@ describe("BillingScreen New Bill Form (Step 4.4b)", () => {
 
   it("handles ambiguous failures (5xx, 408, network error, 30s timeout), locks form, reloads at 0s & 5s, shows matching-bill hint, retries with same key (200/201), and survives range mode & navigation", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.setSystemTime(new Date("2026-12-06T10:00:00Z"));
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
     const today = getCairoTodayDate();
     const b1 = makeBranch(1, "BR1", "Downtown");
@@ -1197,7 +1198,7 @@ describe("BillingScreen New Bill Form (Step 4.4b)", () => {
           doctorAmount: 300,
           clinicRateBp: 2500,
           doctorRateBp: 7500,
-          createdAt: new Date().toISOString(),
+          createdAt: "2026-12-06T12:00:15+02:00",
         });
         return jsonResponse(
           200,

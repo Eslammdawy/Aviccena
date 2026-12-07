@@ -171,6 +171,7 @@ describe("RTL readiness, mixed Arabic/English display, and static client safety 
   it("renders ReceptionScreen cleanly in dir='rtl' with dir='auto' names and dir='ltr' phones and references", async () => {
     applyDocumentLocale("ar");
     expect(document.documentElement.dir).toBe("rtl");
+    const today = getCairoTodayDate();
 
     const b1 = makeBranch(1, "BR1", "الفرع الرئيسي Downtown");
     const recUser = makeUser({
@@ -209,7 +210,7 @@ describe("RTL readiness, mixed Arabic/English display, and static client safety 
               doctorId: 1,
               patientName: "محمد Kareem",
               phone: "01012345678",
-              date: "2026-12-03",
+              date: today,
               time: "14:30",
               room: "Room أ",
               status: "booked",
@@ -246,6 +247,7 @@ describe("RTL readiness, mixed Arabic/English display, and static client safety 
   it("renders BillingScreen cleanly in dir='rtl' with dir='auto' names and void reasons and dir='ltr' amounts and times", async () => {
     applyDocumentLocale("ar");
     expect(document.documentElement.dir).toBe("rtl");
+    const today = getCairoTodayDate();
 
     const b1 = makeBranch(1, "BR1", "الفرع الرئيسي Downtown");
     const manager = makeUser({
@@ -285,7 +287,7 @@ describe("RTL readiness, mixed Arabic/English display, and static client safety 
               doctorId: 1,
               reservationId: null,
               reservationReference: null,
-              businessDate: "2026-12-06",
+              businessDate: today,
               amount: 1250,
               clinicAmount: 375,
               platformAmount: 0,
@@ -295,9 +297,9 @@ describe("RTL readiness, mixed Arabic/English display, and static client safety 
               doctorRateBp: 7000,
               patientSource: "clinic",
               paymentMethod: "cash",
-              createdAt: "2026-12-06T14:25:00+02:00",
+              createdAt: `${today}T14:25:00+02:00`,
               voided: true,
-              voidedAt: "2026-12-06T15:10:00+02:00",
+              voidedAt: `${today}T15:10:00+02:00`,
               voidReason: "خطأ في المبلغ Wrong amount",
             },
           ],
@@ -321,7 +323,7 @@ describe("RTL readiness, mixed Arabic/English display, and static client safety 
           },
           dateWindow: {
             earliestDate: null,
-            latestDate: "2026-12-06",
+            latestDate: today,
           },
         });
       }

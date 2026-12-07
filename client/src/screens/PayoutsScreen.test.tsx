@@ -650,6 +650,8 @@ describe("Doctor payouts screen (/payouts)", () => {
   });
 
   it("renders payouts list for manager vs receptionist: doctorName + Inactive tag without /api/doctors, reversal reason for managers only, and Cairo time formatting across offsets/browser TZ", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-06T10:00:00Z"));
     const getHoursSpy = vi
       .spyOn(Date.prototype, "getHours")
       .mockReturnValue(3);
@@ -875,6 +877,7 @@ describe("Doctor payouts screen (/payouts)", () => {
     } finally {
       getHoursSpy.mockRestore();
       getTimezoneOffsetSpy.mockRestore();
+      vi.useRealTimers();
     }
   });
 

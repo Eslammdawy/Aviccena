@@ -1028,10 +1028,10 @@ describe("Doctor payouts recording and reversing (Step 4.6b)", () => {
     const user = userEvent.setup({
       advanceTimers: (ms) => vi.advanceTimersByTime(ms),
     });
-    const today = getCairoTodayDate();
-    // Simulate client clock 1 hour behind server Date header
-    const realServerMs = Date.parse(`${today}T12:00:00+02:00`);
+    // Simulate client clock 1 hour behind server Date header on a fixed winter Cairo day
+    const realServerMs = Date.parse("2026-12-06T12:00:00+02:00");
     vi.setSystemTime(realServerMs - 60 * 60 * 1000);
+    const today = getCairoTodayDate();
 
     const b1 = makeBranch(1, "BR1", "Downtown");
     const recUser = makeUser({
@@ -2146,6 +2146,7 @@ describe("Doctor payouts recording and reversing (Step 4.6b)", () => {
 
   it("handles 30-second timeouts for recording and reversing, Retry returning 201, and heading focus when the paid doctor row disappears after reload", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.setSystemTime(new Date("2026-12-06T10:00:00Z"));
     try {
       const user = userEvent.setup({
         advanceTimers: (ms) => vi.advanceTimersByTime(ms),

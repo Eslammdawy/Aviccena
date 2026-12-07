@@ -1344,6 +1344,7 @@ describe("Billing screen Void bill dialog (Step 4.4c)", () => {
 
   it("triggers the ambiguous state when the 30-second void request timeout fires", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.setSystemTime(new Date("2026-12-06T10:00:00Z"));
     const today = getCairoTodayDate();
     const b1 = makeBranch(1, "BR1", "Downtown");
     const manager = makeUser({

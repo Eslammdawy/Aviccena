@@ -24,6 +24,7 @@ Engineering rules and project conventions for **Avicenna Polyclinics** (POS & Ad
    - Never rely on bare SQLite `CURRENT_TIMESTAMP` (which uses UTC), never use SQLite column `DEFAULT` expressions for timestamps, and never hardcode the Cairo offset.
    - Compare exact timestamps by instant (`unixepoch(...)` in SQLite; `compareIsoTimestampsByInstant()` / `parseIsoTimestampInstantMs()` in TypeScript), **never** by raw lexicographical text comparison (because the DST fall-back overlap changes `+03:00` to `+02:00`).
    - Business calendar dates (`reservations.date`, `transactions.business_date`) are stored as canonical `YYYY-MM-DD` strings in `Africa/Cairo` (`formatCairoDate()`), and `transactions.business_date` must match the Cairo date of `transactions.created_at`.
+   - **Tests must never depend on the real current date**: always inject a fixed clock (`now: () => new Date(...)` / `vi.setSystemTime(...)`) or derive dates from `getCairoTodayDate()`; never compare hardcoded dates against the ambient wall clock.
 
 5. **Never commit secrets**
    - Never commit `.env` files, API keys, JWT/session secrets, passwords, certificates, or SQLite database files (`*.db`, `*.sqlite*`, `data/`).

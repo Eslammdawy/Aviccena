@@ -350,8 +350,8 @@ describe("createApp, request logging, and error handling", () => {
     const db = createTempDb();
     runMigrations(db, resolveDefaultMigrationsDir());
 
-    const now = new Date();
-    const nowIso = formatCairoIsoTimestamp(now);
+    const fixedNow = new Date("2026-12-01T10:00:00Z");
+    const nowIso = formatCairoIsoTimestamp(fixedNow);
     const userInfo = db
       .prepare(
         `INSERT INTO users (
@@ -374,7 +374,7 @@ describe("createApp, request logging, and error handling", () => {
         idleTimeoutMs: 30 * 60 * 1000,
         absoluteTimeoutMs: 12 * 60 * 60 * 1000,
       },
-      () => now,
+      () => fixedNow,
     );
 
     const clientDistDir = fs.mkdtempSync(
@@ -399,6 +399,7 @@ describe("createApp, request logging, and error handling", () => {
       clientDistDir,
       enableRequestLogging: false,
       sessionPruneIntervalMs: 0,
+      now: () => fixedNow,
     });
     expect(findUnprotectedBranchRoutes(app)).toEqual([]);
 
