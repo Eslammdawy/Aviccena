@@ -2,12 +2,17 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RevenueReportDayRow } from "../api/types";
 import { getCairoTodayDate } from "./cairoDate";
 import {
+  DEFAULT_PAYOUT_BALANCES_REPORT_PRESET,
+  DEFAULT_REVENUE_REPORT_PRESET,
   EGYPT_WEEK_START_DAY,
+  PAYOUT_BALANCES_REPORT_PRESETS,
+  REVENUE_REPORT_PRESETS,
   addCalendarDays,
   buildRevenueChartModel,
   computeAverageBillEgp,
   computeIntegerYAxisTicks,
   computePresetDateRange,
+  countInclusiveReportDays,
   dayOfWeekFromIsoDate,
   formatReportDate,
   formatReportHeadingText,
@@ -180,6 +185,79 @@ describe("revenueReport helpers", () => {
     expect(isFirstThreeDaysOfMonth("2026-12-04")).toBe(false);
   });
 
+  it("computes 'last_31_days' across month, year, and leap-day boundaries and defines per-screen preset lists and defaults", () => {
+    expect(REVENUE_REPORT_PRESETS).toEqual([
+      "today",
+      "yesterday",
+      "this_week",
+      "last_7_days",
+      "this_month",
+      "last_month",
+      "custom",
+    ]);
+    expect(REVENUE_REPORT_PRESETS).not.toContain("last_31_days");
+    expect(DEFAULT_REVENUE_REPORT_PRESET).toBe("this_month");
+
+    expect(PAYOUT_BALANCES_REPORT_PRESETS).toEqual([
+      "today",
+      "yesterday",
+      "this_week",
+      "last_7_days",
+      "last_31_days",
+      "this_month",
+      "last_month",
+      "custom",
+    ]);
+    expect(DEFAULT_PAYOUT_BALANCES_REPORT_PRESET).toBe("last_31_days");
+
+    // Month boundary (Dec 7 -> Nov 7..Dec 7, 31 days)
+    const decRange = computePresetDateRange("last_31_days", "2026-12-07");
+    expect(decRange).toEqual({
+      fromDate: "2026-11-07",
+      toDate: "2026-12-07",
+    });
+    expect(countInclusiveReportDays(decRange.fromDate, decRange.toDate)).toBe(31);
+
+    // Year boundary (Jan 15 -> Dec 16 prev year..Jan 15)
+    const janRange = computePresetDateRange("last_31_days", "2026-01-15");
+    expect(janRange).toEqual({
+      fromDate: "2025-12-16",
+      toDate: "2026-01-15",
+    });
+    expect(countInclusiveReportDays(janRange.fromDate, janRange.toDate)).toBe(31);
+
+    // Leap day (2024-02-29 and 2024-03-10 vs non-leap 2025-03-10)
+    const leapDayRange = computePresetDateRange("last_31_days", "2024-02-29");
+    expect(leapDayRange).toEqual({
+      fromDate: "2024-01-30",
+      toDate: "2024-02-29",
+    });
+    expect(
+      countInclusiveReportDays(leapDayRange.fromDate, leapDayRange.toDate),
+    ).toBe(31);
+
+    const leapMarRange = computePresetDateRange("last_31_days", "2024-03-10");
+    expect(leapMarRange).toEqual({
+      fromDate: "2024-02-09",
+      toDate: "2024-03-10",
+    });
+    expect(
+      countInclusiveReportDays(leapMarRange.fromDate, leapMarRange.toDate),
+    ).toBe(31);
+
+    const nonLeapMarRange = computePresetDateRange("last_31_days", "2025-03-10");
+    expect(nonLeapMarRange).toEqual({
+      fromDate: "2025-02-08",
+      toDate: "2025-03-10",
+    });
+    expect(
+      countInclusiveReportDays(
+        nonLeapMarRange.fromDate,
+        nonLeapMarRange.toDate,
+      ),
+    ).toBe(31);
+  });
+
   it("validates custom ranges up to 366 inclusive days without future dates", () => {
     expect(
       validateCustomReportRange("2024-01-01", "2024-12-31", "2026-12-07"),
@@ -272,6 +350,37 @@ describe("revenueReport helpers", () => {
         todayCairo: "2026-12-07",
       }),
     ).toBe("Revenue, All branches, 1 Nov 2026 to 30 Nov 2026");
+
+    // Payout balances heading prefix
+    expect(
+      formatReportHeadingText({
+        titlePrefix: "Payout balances",
+        period: {
+          fromDate: "2026-11-07",
+          toDate: "2026-12-07",
+          scope: "all",
+          branchId: null,
+        },
+        scopeName: "All branches",
+        loadedPreset: "last_31_days",
+        todayCairo: "2026-12-07",
+      }),
+    ).toBe("Payout balances, All branches, 7 Nov 2026 to 7 Dec 2026");
+
+    expect(
+      formatReportHeadingText({
+        titlePrefix: "Payout balances",
+        period: {
+          fromDate: "2026-12-01",
+          toDate: "2026-12-07",
+          scope: "branch",
+          branchId: 1,
+        },
+        scopeName: "Downtown",
+        loadedPreset: "this_month",
+        todayCairo: "2026-12-07",
+      }),
+    ).toBe("Payout balances, Downtown, 1 Dec 2026 to 7 Dec 2026 (month to date)");
   });
 
   it("builds daily vs monthly chart models, rounded integer ticks, thinned X labels, and earliest ties", () => {

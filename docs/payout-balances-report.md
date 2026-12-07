@@ -169,3 +169,26 @@ For every valid response:
 - `shared/payout-balances-fixture.json` holds hand-written test fixtures (`branchReport` and `allBranchesReport`) using invented names and amounts.
 - `server/src/routes/payoutBalancesReport.test.ts` verifies that live serialized API responses have exact expected key sets and match the recursive key structure of `shared/payout-balances-fixture.json`.
 - `client/src/api/payoutBalancesReportTypes.test.ts` verifies that `shared/payout-balances-fixture.json` satisfies the hand-written `PayoutBalancesReportResponse` type in `client/src/api/types.ts` (and asserts via `@ts-expect-error` that invalid `PayoutBalancesReportPeriod` combinations fail to compile).
+
+## Manager Payout Balances Report Screen (`/reports/payouts`, Step 5.4)
+
+- **Access & Sub-Navigation**:
+  - Managers only (`ManagerOnlyRoute`). Receptionists visiting `/reports/payouts` are redirected to `/` with zero report or branch requests. Unknown `/reports/*` paths continue to redirect managers to `/reports/revenue`, and the header `"Reports"` link still points to `/reports/revenue`.
+  - A labelled sub-navigation (`<nav aria-label="Reports navigation">`) inside `/reports` links to `"Revenue"` (`/reports/revenue`) and `"Payout balances"` (`/reports/payouts`) with `aria-current="page"`.
+  - `/reports/payouts` is exempt from the `"Select branch"` blocking screen so a branchless manager can open it directly.
+- **Shared Scope & Separate Per-Screen Period State**:
+  - Report scope (`All branches` or a selected branch) and the cached branch list are shared in `WorkspaceDataProvider` across `/reports/revenue` and `/reports/payouts`.
+  - Each report screen keeps its own period selection (preset, custom range, and `todayCairoAnchor`) and screen-specific display toggles in `WorkspaceDataProvider` (never in URLs or browser storage), cleared immediately on logout, `401`, and header branch change.
+- **Screen-Specific Preset List & Default**:
+  - Ordered presets on `/reports/payouts`: `Today`, `Yesterday`, `This week`, `Last 7 days`, `Last 31 days (including today)`, `This month (month to date)`, `Last month`, `Custom`.
+  - **Default**: `"Last 31 days (including today)"` (`last_31_days`, defined as `fromDate = todayCairo - 30 days` through `toDate = todayCairo` using pure integer calendar maths), selected by default (`aria-pressed="true"`) in its natural position after `"Last 7 days"`.
+  - Custom ranges enforce `fromDate <= toDate`, neither after Cairo `today`, and at most 366 inclusive days.
+- **Display, Summary, & Tables**:
+  - Heading: `"Payout balances, <scope>, <from> to <to>"` (using `formatReportDate()`, `dir="ltr"` for dates, `" (month to date)"` only when `this_month` spans the 1st of the current Cairo month through Cairo today), `"Out of date"` badge, and `"Updating"` status pill while reloading.
+  - Summary cards (`Doctors' shares`, `Paid`, `Outstanding`, `Overpaid`): whenever `overpaidAmount > 0`, displays `"Overpaid"` in words with a warning icon and `"Paid more than the doctor earned on some days, for example after a bill was voided."`. Displays `"Today's figures are still changing."` whenever the loaded range includes Cairo today.
+  - `By branch` table is shown only when `scope === "all"`, with a `Total` footer using `report.totals`.
+  - `By doctor` table preserves the server's order (`outstandingAmount DESC, overpaidAmount DESC, doctorName COLLATE NOCASE ASC, doctorId ASC`), displays branch code beside `dir="auto"` doctor names with `"Inactive"` tags, and defaults `"Only doctors who need attention"` to ON with the hidden settled doctor count shown beside it. Rows are limited to 10 initially with `"Show all N doctors"`, while the `Total` footer always uses `report.totals` and is labelled `"Total (all N doctors)"` whenever any rows are hidden.
+  - Every doctor row (including settled doctors) has an expand button (`aria-expanded`) revealing that doctor's daily table (`Date`, `Doctors' shares`, `Paid`, `Balance`), where negative balances appear in words with a warning icon (`"Overpaid by X EGP"`), and settled doctors (`dates: []`) show `"No open or overpaid days in this period — all days are settled."`.
+  - Empty states (`role="status"`): `"No payouts or doctor earnings in this period."` when `byDoctor` is empty; `"No outstanding or overpaid balances in this period."` when activity exists (`byDoctor.length > 0`) but `outstandingAmount === 0` and `overpaidAmount === 0` (keeping headings, cards, and tables with zeros).
+- **Cairo Date Rollover**:
+  - On window focus or manual refresh, if the `Africa/Cairo` calendar date advances, active presets (including `last_31_days`) recompute for the new Cairo date and announce the update politely, while `custom` ranges remain untouched.

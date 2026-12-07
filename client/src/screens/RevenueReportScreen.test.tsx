@@ -270,6 +270,51 @@ describe("RevenueReportScreen and /reports/* routing", () => {
     expect(reportsLink).toHaveAttribute("href", "/reports/revenue");
     expect(reportsLink).toHaveAttribute("aria-current", "page");
 
+    // Sub-navigation inside /reports with Revenue active and Payout balances inactive
+    const subNav = screen.getByRole("navigation", {
+      name: messages.reports.subNav.ariaLabel,
+    });
+    const subNavLinks = within(subNav).getAllByRole("link");
+    expect(subNavLinks.map((l) => l.textContent)).toEqual([
+      messages.reports.subNav.revenueLink,
+      messages.reports.subNav.payoutBalancesLink,
+    ]);
+    expect(
+      within(subNav).getByRole("link", {
+        name: messages.reports.subNav.revenueLink,
+      }),
+    ).toHaveAttribute("aria-current", "page");
+    expect(
+      within(subNav).getByRole("link", {
+        name: messages.reports.subNav.payoutBalancesLink,
+      }),
+    ).not.toHaveAttribute("aria-current");
+
+    // Revenue screen preset list order & default (does NOT offer Last 31 days)
+    const periodGroup = screen.getByRole("group", {
+      name: messages.reports.revenue.periodLegend,
+    });
+    const presetButtons = within(periodGroup).getAllByRole("button");
+    expect(presetButtons.map((b) => b.textContent)).toEqual([
+      messages.reports.presets.today,
+      messages.reports.presets.yesterday,
+      messages.reports.presets.this_week,
+      messages.reports.presets.last_7_days,
+      messages.reports.presets.this_month,
+      messages.reports.presets.last_month,
+      messages.reports.presets.custom,
+    ]);
+    expect(
+      within(periodGroup).queryByRole("button", {
+        name: messages.reports.presets.last_31_days,
+      }),
+    ).not.toBeInTheDocument();
+    expect(
+      within(periodGroup).getByRole("button", {
+        name: messages.reports.presets.this_month,
+      }),
+    ).toHaveAttribute("aria-pressed", "true");
+
     const reportCall = calls.find((c) =>
       c.url.startsWith("/api/reports/revenue"),
     );

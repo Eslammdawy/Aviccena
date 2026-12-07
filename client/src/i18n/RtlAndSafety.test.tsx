@@ -720,6 +720,115 @@ describe("RTL readiness, mixed Arabic/English display, and static client safety 
     );
   });
 
+  it("renders PayoutBalancesReportScreen cleanly in dir='rtl' with dir='auto' Arabic names and dir='ltr' numbers and dates", async () => {
+    applyDocumentLocale("ar");
+    expect(document.documentElement.dir).toBe("rtl");
+    const today = getCairoTodayDate();
+
+    const b1 = makeBranch(1, "BR1", "الفرع الرئيسي Downtown");
+    const manager = makeUser({
+      id: 1,
+      role: "manager",
+      fullName: "د. سارة Ahmed",
+      defaultBranchId: null,
+      branches: [b1],
+    });
+
+    installFetchMock(async (call) => {
+      if (call.url === "/api/auth/me") {
+        return jsonResponse(200, { user: manager });
+      }
+      if (call.url === "/api/branches") {
+        return jsonResponse(200, { branches: [b1], defaultBranchId: null });
+      }
+      if (call.url.startsWith("/api/reports/payout-balances")) {
+        return jsonResponse(200, {
+          period: {
+            fromDate: today,
+            toDate: today,
+            scope: "all",
+            branchId: null,
+          },
+          totals: {
+            owedAmount: 1000,
+            paidAmount: 750,
+            outstandingAmount: 400,
+            overpaidAmount: 150,
+          },
+          byBranch: [
+            {
+              branchId: 1,
+              branchCode: "BR1",
+              branchName: "الفرع الرئيسي Downtown",
+              owedAmount: 1000,
+              paidAmount: 750,
+              outstandingAmount: 400,
+              overpaidAmount: 150,
+            },
+          ],
+          byDoctor: [
+            {
+              branchId: 1,
+              branchCode: "BR1",
+              doctorId: 10,
+              doctorName: "د. سارة Ahmed",
+              doctorActive: true,
+              owedAmount: 1000,
+              paidAmount: 750,
+              outstandingAmount: 400,
+              overpaidAmount: 150,
+              openDateCount: 1,
+              oldestOpenDate: today,
+              dates: [
+                {
+                  date: today,
+                  owedAmount: 1000,
+                  paidAmount: 600,
+                  balanceAmount: 400,
+                },
+              ],
+            },
+          ],
+        });
+      }
+      return jsonResponse(200, { status: "ok", database: "connected" });
+    });
+
+    const uiUser = userEvent.setup();
+    render(
+      <MemoryRouter initialEntries={["/reports/payouts"]}>
+        <AppShell />
+      </MemoryRouter>,
+    );
+
+    expect(
+      await screen.findByTestId("payout-summary-owed"),
+    ).toHaveAttribute("dir", "ltr");
+    const branchRow = screen.getByTestId("payout-branch-row-1");
+    expect(
+      within(branchRow).getByText("الفرع الرئيسي Downtown"),
+    ).toHaveAttribute("dir", "auto");
+
+    const doctorRow = screen.getByTestId("payout-doctor-row-1-10");
+    expect(within(doctorRow).getByText("د. سارة Ahmed")).toHaveAttribute(
+      "dir",
+      "auto",
+    );
+    expect(within(doctorRow).getByText("BR1")).toHaveAttribute("dir", "ltr");
+
+    await uiUser.click(
+      within(doctorRow).getByRole("button", {
+        name: messages.reports.payoutBalances.tables.expandDoctorDatesAriaLabel(
+          "د. سارة Ahmed",
+          "BR1",
+        ),
+      }),
+    );
+    expect(
+      await screen.findByTestId("payout-doctor-dates-1-10"),
+    ).toBeInTheDocument();
+  });
+
   it("contains zero forbidden physical-direction Tailwind classes, test imports, or browser storage calls in production client code", () => {
     const prodFiles = collectProductionSourceFiles(CLIENT_SRC_DIR);
     expect(prodFiles.length).toBeGreaterThan(5);

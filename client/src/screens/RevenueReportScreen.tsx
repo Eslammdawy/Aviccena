@@ -2,86 +2,45 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { ApiError } from "../api/client";
 import { getRevenueReport, type GetRevenueReportParams } from "../api/reports";
-import type { AuthBranch, RevenueReportPeriod } from "../api/types";
 import { useAuth } from "../auth/AuthContext";
 import { useBranch } from "../branch/BranchContext";
 import { mapApiErrorToMessage, messages } from "../i18n/messages";
 import { getCairoTodayDate } from "../utils/cairoDate";
 import {
+  DEFAULT_REVENUE_REPORT_PRESET,
+  REVENUE_REPORT_PRESETS,
   computePresetDateRange,
-  formatReportDate,
   formatReportHeadingText,
-  isCurrentMonthToDate,
   validateCustomReportRange,
-  type CustomRangeValidationCode,
   type RevenueReportPreset,
 } from "../utils/revenueReport";
 import {
   useWorkspaceContext,
   useWorkspaceSlice,
 } from "../workspace/WorkspaceDataContext";
+import { ReportHeaderCard } from "./reports/ReportHeaderCard";
+import { ReportsSubNav } from "./reports/ReportsSubNav";
 import { RevenueBreakdownTables } from "./reports/RevenueBreakdownTables";
 import { RevenueReportControls } from "./reports/RevenueReportControls";
 import { RevenueSummaryCards } from "./reports/RevenueSummaryCards";
 import { RevenueTimeChart } from "./reports/RevenueTimeChart";
-import type {
-  CachedBranchesSlice,
-  LoadedRevenueReportState,
-  RevenueScopeSelection,
-  RevenueReportWorkspaceState,
+import {
+  DEFAULT_REPORT_SCOPE,
+  EMPTY_CACHED_BRANCHES,
+  branchesEqual,
+  isReportSelectionMismatch,
+  mapCustomValidationMessage,
+  resolveScopeName,
+} from "./reports/reportHelpers";
+import {
+  REPORTS_CACHED_BRANCHES_SLICE_KEY,
+  REPORTS_SHARED_SCOPE_SLICE_KEY,
+  REVENUE_REPORT_STATE_SLICE_KEY,
+  type CachedBranchesSlice,
+  type LoadedRevenueReportState,
+  type ReportScopeSelection,
+  type RevenueReportWorkspaceState,
 } from "./reports/types";
-
-const EMPTY_CACHED_BRANCHES: CachedBranchesSlice = [];
-
-function branchesEqual(
-  a: readonly AuthBranch[],
-  b: readonly AuthBranch[],
-): boolean {
-  if (a.length !== b.length) {
-    return false;
-  }
-  for (let i = 0; i < a.length; i += 1) {
-    const left = a[i];
-    const right = b[i];
-    if (
-      !left ||
-      !right ||
-      left.id !== right.id ||
-      left.code !== right.code ||
-      left.name !== right.name
-    ) {
-      return false;
-    }
-  }
-  return true;
-}
-
-function mapCustomValidationMessage(
-  code: CustomRangeValidationCode | null,
-): string | null {
-  if (code === null) {
-    return null;
-  }
-  return messages.reports.revenue.validation[code];
-}
-
-function resolveScopeName(
-  period: RevenueReportPeriod,
-  branches: readonly AuthBranch[],
-  reportBranches: readonly { branchId: number; branchName: string }[],
-): string {
-  if (period.scope === "all") {
-    return messages.reports.revenue.allBranchesOption;
-  }
-  const fromList = branches.find((b) => b.id === period.branchId)?.name;
-  if (fromList) {
-    return fromList;
-  }
-  const fromReport = reportBranches.find(
-    (b) => b.branchId === period.branchId,
-  )?.branchName;
-  return fromReport ?? String(period.branchId);
-}
 
 export function RevenueReportScreen() {
   const navigate = useNavigate();
@@ -96,12 +55,11 @@ export function RevenueReportScreen() {
   const initialTodayCairo = useMemo(() => getCairoTodayDate(), []);
   const initialState = useMemo<RevenueReportWorkspaceState>(() => {
     const initialRange = computePresetDateRange(
-      "this_month",
+      DEFAULT_REVENUE_REPORT_PRESET,
       initialTodayCairo,
     );
     return {
-      scope: { kind: "all" },
-      preset: "this_month",
+      preset: DEFAULT_REVENUE_REPORT_PRESET,
       customFromDate: initialRange.fromDate,
       customToDate: initialRange.toDate,
       chartViewMode: "chart",
@@ -109,13 +67,17 @@ export function RevenueReportScreen() {
     };
   }, [initialTodayCairo]);
 
+  const [scope, setScope] = useWorkspaceSlice<ReportScopeSelection>(
+    REPORTS_SHARED_SCOPE_SLICE_KEY,
+    DEFAULT_REPORT_SCOPE,
+  );
   const [state, setState] = useWorkspaceSlice<RevenueReportWorkspaceState>(
-    "reports:revenueState",
+    REVENUE_REPORT_STATE_SLICE_KEY,
     initialState,
   );
   const [cachedBranches, setCachedBranches] =
     useWorkspaceSlice<CachedBranchesSlice>(
-      "reports:cachedBranches",
+      REPORTS_CACHED_BRANCHES_SLICE_KEY,
       EMPTY_CACHED_BRANCHES,
     );
 
@@ -250,7 +212,7 @@ export function RevenueReportScreen() {
     }
 
     const requestParams: GetRevenueReportParams =
-      state.scope.kind === "all"
+      scope.kind === "all"
         ? {
             scope: "all",
             fromDate: activeRange.fromDate,
@@ -258,7 +220,7 @@ export function RevenueReportScreen() {
           }
         : {
             scope: "branch",
-            branchId: state.scope.branchId,
+            branchId: scope.branchId,
             fromDate: activeRange.fromDate,
             toDate: activeRange.toDate,
           };
@@ -365,10 +327,7 @@ export function RevenueReportScreen() {
         ) {
           preserveNoticeOnNextReloadRef.current = true;
           setNeutralNotice(messages.reports.revenue.deletedBranchNotice);
-          setState((prev) => ({
-            ...prev,
-            scope: { kind: "all" },
-          }));
+          setScope({ kind: "all" });
           void refreshBranches();
           return;
         }
@@ -388,10 +347,10 @@ export function RevenueReportScreen() {
     navigate,
     refreshBranches,
     reloadNonce,
-    setState,
+    scope,
+    setScope,
     setWorkspaceNotice,
     state.preset,
-    state.scope,
     state.todayCairoAnchor,
     user,
     // Keep effectiveBranches out of query trigger so branch list completion doesn't refetch report
@@ -439,13 +398,10 @@ export function RevenueReportScreen() {
     }
   }, [loadedState, pendingFocusHeading]);
 
-  const handleScopeChange = (nextScope: RevenueScopeSelection): void => {
+  const handleScopeChange = (nextScope: ReportScopeSelection): void => {
     userChangedSelectionRef.current = true;
     setRolloverAnnouncement("");
-    setState((prev) => ({
-      ...prev,
-      scope: nextScope,
-    }));
+    setScope(nextScope);
   };
 
   const handlePresetChange = (nextPreset: RevenueReportPreset): void => {
@@ -512,65 +468,39 @@ export function RevenueReportScreen() {
     if (!loadedState) {
       return false;
     }
-    const loadedPeriod = loadedState.report.period;
-    const scopeMismatch =
-      (state.scope.kind === "all" && loadedPeriod.scope !== "all") ||
-      (state.scope.kind === "branch" &&
-        (loadedPeriod.scope !== "branch" ||
-          loadedPeriod.branchId !== state.scope.branchId));
-
-    if (scopeMismatch) {
-      return true;
-    }
-
-    if (state.preset === "custom") {
-      return (
-        customValidationCode !== null ||
-        loadedPeriod.fromDate !== state.customFromDate ||
-        loadedPeriod.toDate !== state.customToDate
-      );
-    }
-
-    return (
-      loadedState.loadedPreset !== state.preset ||
-      loadedPeriod.fromDate !== activeRange.fromDate ||
-      loadedPeriod.toDate !== activeRange.toDate
+    return isReportSelectionMismatch(
+      loadedState.report.period,
+      loadedState.loadedPreset,
+      scope,
+      state.preset,
+      state.customFromDate,
+      state.customToDate,
+      activeRange,
+      customValidationCode,
     );
   }, [
-    activeRange.fromDate,
-    activeRange.toDate,
+    activeRange,
     customValidationCode,
     loadedState,
+    scope,
     state.customFromDate,
     state.customToDate,
     state.preset,
-    state.scope,
   ]);
 
   const isOutOfDate =
     loadedState !== null &&
     (isReloading || customValidationCode !== null || isSelectionMismatch);
 
-  const headingDatePart = loadedState
-    ? loadedState.report.period.fromDate === loadedState.report.period.toDate
-      ? formatReportDate(loadedState.report.period.fromDate)
-      : `${formatReportDate(loadedState.report.period.fromDate)} to ${formatReportDate(loadedState.report.period.toDate)}`
-    : "";
-
-  const showMonthToDateSuffix =
-    loadedState !== null &&
-    loadedState.loadedPreset === "this_month" &&
-    isCurrentMonthToDate(
-      loadedState.report.period.fromDate,
-      loadedState.report.period.toDate,
-      state.todayCairoAnchor,
-    );
-
   return (
     <div className="space-y-4">
+      <ReportsSubNav />
+
       <RevenueReportControls
-        scope={state.scope}
+        scope={scope}
         preset={state.preset}
+        presets={REVENUE_REPORT_PRESETS}
+        idPrefix="revenue"
         customFromDate={state.customFromDate}
         customToDate={state.customToDate}
         todayCairo={state.todayCairoAnchor}
@@ -649,60 +579,21 @@ export function RevenueReportScreen() {
           data-testid="revenue-report-content"
           className={`space-y-4 ${isReloading ? "opacity-60" : ""}`}
         >
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-5 py-4 shadow-xs text-start">
-            <div className="flex flex-wrap items-center gap-3">
-              <h1
-                ref={headingRef}
-                tabIndex={-1}
-                className="text-lg font-semibold text-slate-900 focus:outline-none"
-              >
-                {"Revenue, "}
-                {loadedState.report.period.scope === "all" ? (
-                  messages.reports.revenue.allBranchesOption
-                ) : (
-                  <bdi dir="auto">{loadedState.loadedScopeName}</bdi>
-                )}
-                {", "}
-                <span dir="ltr">{headingDatePart}</span>
-                {showMonthToDateSuffix ? " (month to date)" : null}
-              </h1>
-
-              {isOutOfDate ? (
-                <span
-                  data-testid="report-out-of-date-badge"
-                  aria-describedby="report-out-of-date-desc"
-                  className="inline-flex items-center gap-1.5 rounded-full border border-amber-300 bg-amber-50 px-2.5 py-0.5 text-xs font-medium text-amber-950"
-                >
-                  <svg
-                    aria-hidden="true"
-                    viewBox="0 0 20 20"
-                    fill="currentColor"
-                    className="h-3.5 w-3.5 shrink-0 text-amber-800"
-                  >
-                    <path
-                      fillRule="evenodd"
-                      d="M8.485 2.495c.673-1.167 2.357-1.167 3.03 0l6.28 10.875c.673 1.167-.17 2.625-1.516 2.625H3.72c-1.347 0-2.189-1.458-1.515-2.625L8.485 2.495zM10 6a.75.75 0 01.75.75v3.5a.75.75 0 01-1.5 0v-3.5A.75.75 0 0110 6zm0 9a1 1 0 100-2 1 1 0 000 2z"
-                      clipRule="evenodd"
-                    />
-                  </svg>
-                  <span>{messages.reports.revenue.states.outOfDateBadge}</span>
-                  <span id="report-out-of-date-desc" className="sr-only">
-                    {messages.reports.revenue.states.outOfDateDescription}
-                  </span>
-                </span>
-              ) : null}
-            </div>
-
-            {isReloading ? (
-              <span
-                role="status"
-                aria-live="polite"
-                className="rounded-full border border-slate-300 bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-700"
-              >
-                {messages.reports.revenue.states.updating}
-              </span>
-            ) : null}
-          </div>
+          <ReportHeaderCard
+            titlePrefix="Revenue"
+            period={loadedState.report.period}
+            loadedScopeName={loadedState.loadedScopeName}
+            loadedPreset={loadedState.loadedPreset}
+            todayCairo={state.todayCairoAnchor}
+            isOutOfDate={isOutOfDate}
+            isReloading={isReloading}
+            headingRef={headingRef}
+            outOfDateBadgeLabel={messages.reports.revenue.states.outOfDateBadge}
+            outOfDateDescription={
+              messages.reports.revenue.states.outOfDateDescription
+            }
+            updatingLabel={messages.reports.revenue.states.updating}
+          />
 
           <RevenueSummaryCards
             totals={loadedState.report.totals}

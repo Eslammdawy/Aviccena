@@ -1,21 +1,19 @@
 import type { AuthBranch } from "../../api/types";
 import { messages } from "../../i18n/messages";
-import type { RevenueReportPreset } from "../../utils/revenueReport";
-import type { RevenueScopeSelection } from "./types";
+import {
+  REVENUE_REPORT_PRESETS,
+  type ReportPreset,
+  type RevenueReportPreset,
+} from "../../utils/revenueReport";
+import type { ReportScopeSelection } from "./types";
 
-const PRESET_ORDER: readonly RevenueReportPreset[] = [
-  "today",
-  "yesterday",
-  "this_week",
-  "last_7_days",
-  "this_month",
-  "last_month",
-  "custom",
-];
-
-export interface RevenueReportControlsProps {
-  scope: RevenueScopeSelection;
-  preset: RevenueReportPreset;
+export interface RevenueReportControlsProps<
+  TPreset extends ReportPreset = RevenueReportPreset,
+> {
+  scope: ReportScopeSelection;
+  preset: TPreset;
+  presets?: readonly TPreset[];
+  idPrefix?: string;
   customFromDate: string;
   customToDate: string;
   todayCairo: string;
@@ -23,17 +21,21 @@ export interface RevenueReportControlsProps {
   branches: readonly AuthBranch[];
   branchesLoadError: boolean;
   isReloading: boolean;
-  onScopeChange: (nextScope: RevenueScopeSelection) => void;
-  onPresetChange: (nextPreset: RevenueReportPreset) => void;
+  onScopeChange: (nextScope: ReportScopeSelection) => void;
+  onPresetChange: (nextPreset: TPreset) => void;
   onCustomFromDateChange: (nextFromDate: string) => void;
   onCustomToDateChange: (nextToDate: string) => void;
   onRefresh: () => void;
   onRetryBranches: () => void;
 }
 
-export function RevenueReportControls({
+export function RevenueReportControls<
+  TPreset extends ReportPreset = RevenueReportPreset,
+>({
   scope,
   preset,
+  presets = REVENUE_REPORT_PRESETS as readonly TPreset[],
+  idPrefix = "revenue",
   customFromDate,
   customToDate,
   todayCairo,
@@ -47,18 +49,24 @@ export function RevenueReportControls({
   onCustomToDateChange,
   onRefresh,
   onRetryBranches,
-}: RevenueReportControlsProps) {
+}: RevenueReportControlsProps<TPreset>) {
   const scopeSelectValue =
     scope.kind === "all" ? "all" : String(scope.branchId);
+  const controlsHeadingId = `${idPrefix}-controls-heading`;
+  const scopeSelectId = `${idPrefix}-scope-select`;
+  const periodLegendId = `${idPrefix}-period-legend`;
+  const fromDateId = `${idPrefix}-from-date`;
+  const toDateId = `${idPrefix}-to-date`;
+  const customRangeErrorId = `${idPrefix}-custom-range-error`;
 
   return (
     <section
-      aria-labelledby="revenue-controls-heading"
+      aria-labelledby={controlsHeadingId}
       className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs text-start"
     >
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h2
-          id="revenue-controls-heading"
+          id={controlsHeadingId}
           className="text-base font-semibold text-slate-900"
         >
           {messages.reports.revenue.controlsHeading}
@@ -79,13 +87,13 @@ export function RevenueReportControls({
       <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-12">
         <div className="lg:col-span-4">
           <label
-            htmlFor="revenue-scope-select"
+            htmlFor={scopeSelectId}
             className="block text-xs font-medium text-slate-600"
           >
             {messages.reports.revenue.scopeLabel}
           </label>
           <select
-            id="revenue-scope-select"
+            id={scopeSelectId}
             dir="auto"
             value={scopeSelectValue}
             onChange={(event) => {
@@ -131,17 +139,17 @@ export function RevenueReportControls({
 
         <div className="lg:col-span-8">
           <span
-            id="revenue-period-legend"
+            id={periodLegendId}
             className="block text-xs font-medium text-slate-600"
           >
             {messages.reports.revenue.periodLegend}
           </span>
           <div
             role="group"
-            aria-labelledby="revenue-period-legend"
+            aria-labelledby={periodLegendId}
             className="mt-1 flex flex-wrap gap-1.5"
           >
-            {PRESET_ORDER.map((item) => {
+            {presets.map((item) => {
               const isSelected = preset === item;
               return (
                 <button
@@ -155,7 +163,7 @@ export function RevenueReportControls({
                       : "rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
                   }
                 >
-                  {messages.reports.revenue.presets[item]}
+                  {messages.reports.presets[item]}
                 </button>
               );
             })}
@@ -168,22 +176,20 @@ export function RevenueReportControls({
           <div className="flex flex-wrap items-end gap-3">
             <div>
               <label
-                htmlFor="revenue-from-date"
+                htmlFor={fromDateId}
                 className="block text-xs font-medium text-slate-600"
               >
                 {messages.reports.revenue.fromDateLabel}
               </label>
               <input
-                id="revenue-from-date"
+                id={fromDateId}
                 type="date"
                 dir="ltr"
                 max={todayCairo}
                 value={customFromDate}
                 aria-invalid={customValidationError !== null}
                 aria-describedby={
-                  customValidationError !== null
-                    ? "revenue-custom-range-error"
-                    : undefined
+                  customValidationError !== null ? customRangeErrorId : undefined
                 }
                 onChange={(event) => onCustomFromDateChange(event.target.value)}
                 className="mt-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-900 shadow-xs focus:border-teal-600 focus:outline-none focus:ring-2 focus:ring-teal-600/20"
@@ -192,22 +198,20 @@ export function RevenueReportControls({
 
             <div>
               <label
-                htmlFor="revenue-to-date"
+                htmlFor={toDateId}
                 className="block text-xs font-medium text-slate-600"
               >
                 {messages.reports.revenue.toDateLabel}
               </label>
               <input
-                id="revenue-to-date"
+                id={toDateId}
                 type="date"
                 dir="ltr"
                 max={todayCairo}
                 value={customToDate}
                 aria-invalid={customValidationError !== null}
                 aria-describedby={
-                  customValidationError !== null
-                    ? "revenue-custom-range-error"
-                    : undefined
+                  customValidationError !== null ? customRangeErrorId : undefined
                 }
                 onChange={(event) => onCustomToDateChange(event.target.value)}
                 className="mt-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-900 shadow-xs focus:border-teal-600 focus:outline-none focus:ring-2 focus:ring-teal-600/20"
@@ -217,7 +221,7 @@ export function RevenueReportControls({
 
           {customValidationError !== null ? (
             <p
-              id="revenue-custom-range-error"
+              id={customRangeErrorId}
               role="alert"
               className="text-xs font-medium text-rose-700"
             >

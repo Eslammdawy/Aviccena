@@ -28,14 +28,48 @@ export const ENGLISH_SHORT_MONTHS = [
   "Dec",
 ] as const;
 
-export type RevenueReportPreset =
+export type ReportPreset =
   | "today"
   | "yesterday"
   | "this_week"
   | "last_7_days"
+  | "last_31_days"
   | "this_month"
   | "last_month"
   | "custom";
+
+export type RevenueReportPreset = Exclude<ReportPreset, "last_31_days">;
+export type PayoutBalancesReportPreset = ReportPreset;
+
+export const REVENUE_REPORT_PRESETS: readonly RevenueReportPreset[] = [
+  "today",
+  "yesterday",
+  "this_week",
+  "last_7_days",
+  "this_month",
+  "last_month",
+  "custom",
+];
+
+export const PAYOUT_BALANCES_REPORT_PRESETS: readonly PayoutBalancesReportPreset[] = [
+  "today",
+  "yesterday",
+  "this_week",
+  "last_7_days",
+  "last_31_days",
+  "this_month",
+  "last_month",
+  "custom",
+];
+
+export const DEFAULT_REVENUE_REPORT_PRESET: Exclude<
+  RevenueReportPreset,
+  "custom"
+> = "this_month";
+export const DEFAULT_PAYOUT_BALANCES_REPORT_PRESET: Exclude<
+  PayoutBalancesReportPreset,
+  "custom"
+> = "last_31_days";
 
 export type CustomRangeValidationCode =
   | "invalidDate"
@@ -221,7 +255,7 @@ export function formatReportMonth(yearMonth: string): string {
  * `todayCairo` (`YYYY-MM-DD` in `Africa/Cairo`).
  */
 export function computePresetDateRange(
-  preset: Exclude<RevenueReportPreset, "custom">,
+  preset: Exclude<ReportPreset, "custom">,
   todayCairo: string,
 ): { readonly fromDate: string; readonly toDate: string } {
   const parts = parseIsoDateParts(todayCairo);
@@ -250,6 +284,12 @@ export function computePresetDateRange(
     case "last_7_days":
       return {
         fromDate: addCalendarDays(todayCairo, -6),
+        toDate: todayCairo,
+      };
+
+    case "last_31_days":
+      return {
+        fromDate: addCalendarDays(todayCairo, -30),
         toDate: todayCairo,
       };
 
@@ -323,8 +363,9 @@ export function validateCustomReportRange(
 export interface FormatReportHeadingInput {
   readonly period: RevenueReportPeriod;
   readonly scopeName: string;
-  readonly loadedPreset: RevenueReportPreset;
+  readonly loadedPreset: ReportPreset;
   readonly todayCairo: string;
+  readonly titlePrefix?: string;
 }
 
 export function formatReportHeadingText({
@@ -332,6 +373,7 @@ export function formatReportHeadingText({
   scopeName,
   loadedPreset,
   todayCairo,
+  titlePrefix = "Revenue",
 }: FormatReportHeadingInput): string {
   const datePart =
     period.fromDate === period.toDate
@@ -343,8 +385,8 @@ export function formatReportHeadingText({
     isCurrentMonthToDate(period.fromDate, period.toDate, todayCairo);
 
   return showMonthToDateSuffix
-    ? `Revenue, ${scopeName}, ${datePart} (month to date)`
-    : `Revenue, ${scopeName}, ${datePart}`;
+    ? `${titlePrefix}, ${scopeName}, ${datePart} (month to date)`
+    : `${titlePrefix}, ${scopeName}, ${datePart}`;
 }
 
 /**

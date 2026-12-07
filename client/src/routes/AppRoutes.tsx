@@ -6,6 +6,7 @@ import { messages } from "../i18n/messages";
 import { BillingScreen } from "../screens/BillingScreen";
 import { ChangePasswordScreen } from "../screens/ChangePasswordScreen";
 import { LoginScreen } from "../screens/LoginScreen";
+import { PayoutBalancesReportScreen } from "../screens/PayoutBalancesReportScreen";
 import { PayoutsScreen } from "../screens/PayoutsScreen";
 import { ReceptionScreen } from "../screens/ReceptionScreen";
 import { RevenueReportScreen } from "../screens/RevenueReportScreen";
@@ -183,6 +184,14 @@ export function AppRoutes({ workspaceHome }: AppRoutesProps) {
           element={
             <ManagerOnlyRoute>
               <RevenueReportScreen />
+            </ManagerOnlyRoute>
+          }
+        />
+        <Route
+          path="reports/payouts"
+          element={
+            <ManagerOnlyRoute>
+              <PayoutBalancesReportScreen />
             </ManagerOnlyRoute>
           }
         />

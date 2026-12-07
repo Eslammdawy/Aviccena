@@ -1146,6 +1146,21 @@ export const messages = {
     },
   },
   reports: {
+    subNav: {
+      ariaLabel: "Reports navigation",
+      revenueLink: "Revenue",
+      payoutBalancesLink: "Payout balances",
+    },
+    presets: {
+      today: "Today",
+      yesterday: "Yesterday",
+      this_week: "This week",
+      last_7_days: "Last 7 days",
+      last_31_days: "Last 31 days (including today)",
+      this_month: "This month (month to date)",
+      last_month: "Last month",
+      custom: "Custom",
+    },
     revenue: {
       defaultDocumentTitle: "Revenue Report",
       controlsHeading: "Report scope and period",
@@ -1266,6 +1281,83 @@ export const messages = {
         showAllDoctors: (count: number) => `Show all ${count} doctors`,
         showTopDoctors: (limit: number) => `Show top ${limit} doctors`,
         inactiveDoctorTag: "Inactive",
+      },
+    },
+    payoutBalances: {
+      defaultDocumentTitle: "Payout Balances Report",
+      headingPrefix: "Payout balances",
+      states: {
+        loading: "Loading payout balances report...",
+        loadErrorPrefix: "Unable to load payout balances report.",
+        updating: "Updating",
+        outOfDateBadge: "Out of date",
+        outOfDateDescription:
+          "Displayed figures do not match the current selection.",
+        stillChangingNote: "Today's figures are still changing.",
+        emptyActivityNotice: "No payouts or doctor earnings in this period.",
+        noAttentionNeededNotice:
+          "No outstanding or overpaid balances in this period.",
+        reportUpdatedAnnouncement: "Report updated.",
+        emptyActivityAnnouncement:
+          "Report updated. No payouts or doctor earnings in this period.",
+        noAttentionAnnouncement:
+          "Report updated. No outstanding or overpaid balances in this period.",
+        rolloverAnnouncement:
+          "The Cairo date changed and the report period was updated.",
+      },
+      summaryCards: {
+        heading: "Summary",
+        doctorsShares: "Doctors' shares",
+        paid: "Paid",
+        outstanding: "Outstanding",
+        overpaid: "Overpaid",
+        overpaidExplanation:
+          "Paid more than the doctor earned on some days, for example after a bill was voided.",
+      },
+      tables: {
+        columns: {
+          branch: "Branch",
+          doctor: "Doctor",
+          doctorsShares: "Doctors' shares",
+          paid: "Paid",
+          outstanding: "Outstanding",
+          overpaid: "Overpaid",
+          openDays: "Open days",
+          oldestOpenDay: "Oldest open day",
+          date: "Date",
+          balance: "Balance",
+        },
+        byBranchHeading: "By branch",
+        byBranchCaption: "Payout balances by branch",
+        byDoctorHeading: "By doctor",
+        byDoctorCaption: "Payout balances by doctor",
+        attentionSwitchLabel: "Only doctors who need attention",
+        hiddenSettledCount: (count: number) =>
+          count === 1
+            ? "1 settled doctor hidden"
+            : `${count} settled doctors hidden`,
+        shownSettledCount: (count: number) =>
+          count === 1
+            ? "1 settled doctor shown"
+            : `${count} settled doctors shown`,
+        expandDoctorDatesAriaLabel: (doctorName: string, branchCode: string) =>
+          `Daily balances for ${doctorName} (${branchCode})`,
+        expandButtonShow: "Dates",
+        expandButtonHide: "Hide dates",
+        datesTableCaption: (doctorName: string, branchCode: string) =>
+          `Open and overpaid dates for ${doctorName} (${branchCode})`,
+        settledDatesMessage:
+          "No open or overpaid days in this period — all days are settled.",
+        overpaidWord: "Overpaid",
+        overpaidBy: (formattedAmount: string) =>
+          `Overpaid by ${formattedAmount}`,
+        totalRowLabel: "Total",
+        totalAllDoctorsLabel: (count: number) =>
+          `Total (all ${count} doctors)`,
+        showAllDoctors: (count: number) => `Show all ${count} doctors`,
+        showTopDoctors: (limit: number) => `Show top ${limit} doctors`,
+        inactiveDoctorTag: "Inactive",
+        nonePlaceholder: "—",
       },
     },
   },

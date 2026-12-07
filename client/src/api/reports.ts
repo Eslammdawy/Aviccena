@@ -1,7 +1,10 @@
 import { apiRequest } from "./client";
-import type { RevenueReportResponse } from "./types";
+import type {
+  PayoutBalancesReportResponse,
+  RevenueReportResponse,
+} from "./types";
 
-export type GetRevenueReportParams =
+export type ReportQueryParams =
   | {
       readonly scope: "all";
       readonly fromDate: string;
@@ -14,16 +17,10 @@ export type GetRevenueReportParams =
       readonly toDate: string;
     };
 
-/**
- * `GET /api/reports/revenue`.
- * Sends strictly either `scope=all` or `branchId` (never both).
- * Intentionally omits `scopedBranchId` so `403 MANAGER_ONLY` never triggers
- * branch reset logic.
- */
-export async function getRevenueReport(
-  params: GetRevenueReportParams,
-  signal?: AbortSignal,
-): Promise<RevenueReportResponse> {
+export type GetRevenueReportParams = ReportQueryParams;
+export type GetPayoutBalancesReportParams = ReportQueryParams;
+
+function buildReportQueryString(params: ReportQueryParams): string {
   const query = new URLSearchParams();
 
   if (params.scope === "all") {
@@ -34,9 +31,40 @@ export async function getRevenueReport(
 
   query.set("fromDate", params.fromDate);
   query.set("toDate", params.toDate);
+  return query.toString();
+}
 
+/**
+ * `GET /api/reports/revenue`.
+ * Sends strictly either `scope=all` or `branchId` (never both).
+ * Intentionally omits `scopedBranchId` so `403 MANAGER_ONLY` never triggers
+ * branch reset logic.
+ */
+export async function getRevenueReport(
+  params: GetRevenueReportParams,
+  signal?: AbortSignal,
+): Promise<RevenueReportResponse> {
   return await apiRequest<RevenueReportResponse>(
-    `/api/reports/revenue?${query.toString()}`,
+    `/api/reports/revenue?${buildReportQueryString(params)}`,
+    {
+      method: "GET",
+      signal,
+    },
+  );
+}
+
+/**
+ * `GET /api/reports/payout-balances`.
+ * Sends strictly either `scope=all` or `branchId` (never both).
+ * Intentionally omits `scopedBranchId` so `403 MANAGER_ONLY` never triggers
+ * branch reset logic.
+ */
+export async function getPayoutBalancesReport(
+  params: GetPayoutBalancesReportParams,
+  signal?: AbortSignal,
+): Promise<PayoutBalancesReportResponse> {
+  return await apiRequest<PayoutBalancesReportResponse>(
+    `/api/reports/payout-balances?${buildReportQueryString(params)}`,
     {
       method: "GET",
       signal,

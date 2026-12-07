@@ -169,18 +169,19 @@ For every valid response:
 
 ## Manager Revenue Report Screen (`/reports/revenue`, Step 5.3)
 
-- **Access & Routing**:
+- **Access, Routing, & Sub-Navigation**:
   - Managers only (`ManagerOnlyRoute`, evaluated after session loading finishes). `/reports` and unknown `/reports/*` subpaths redirect managers to `/reports/revenue`. Receptionists visiting any `/reports/*` path are redirected to `/` with zero report or branch requests, and the `"Reports"` nav link is never shown to receptionists.
   - `/reports/*` is exempt from the `"Select branch"` blocking screen so a branchless manager can open `/reports/revenue` directly.
-- **Default Period & Presets (computed in `Africa/Cairo` using pure integer calendar maths)**:
-  - **Default**: `"This month (month to date)"` (`this_month`) with scope `"All branches"` (`scope=all`).
+  - A labelled sub-navigation inside `/reports` links to `"Revenue"` (`/reports/revenue`) and `"Payout balances"` (`/reports/payouts`) with `aria-current="page"`, while the header's `"Reports"` link points to `/reports/revenue`.
+- **Default Period & Screen-Specific Presets (computed in `Africa/Cairo` using pure integer calendar maths)**:
+  - **Default**: `"This month (month to date)"` (`this_month`) with shared scope `"All branches"` (`scope=all`).
   - `this_month` always runs from the 1st day of the current `Africa/Cairo` month through `today` in `Africa/Cairo` (so on the 1st it is a single-day range, never extending to future dates).
-  - Other presets: `Today` (`today..today`), `Yesterday` (`yesterday..yesterday`), `This week` (Saturday start via `EGYPT_WEEK_START_DAY = 6` through `today`), `Last 7 days` (`today - 6` through `today`), `Last month` (full previous calendar month), and `Custom` (`fromDate <= toDate`, neither after Cairo `today`, at most 366 inclusive days).
+  - Ordered presets on `/reports/revenue`: `Today` (`today..today`), `Yesterday` (`yesterday..yesterday`), `This week` (Saturday start via `EGYPT_WEEK_START_DAY = 6` through `today`), `Last 7 days` (`today - 6` through `today`), `This month (month to date)`, `Last month` (full previous calendar month), and `Custom` (`fromDate <= toDate`, neither after Cairo `today`, at most 366 inclusive days). The Revenue screen intentionally does **not** include `"Last 31 days (including today)"` (which is specific to `/reports/payouts`).
 - **Heading & Notes**:
   - Dates in headings use `"D Mon YYYY"` via a fixed English short-month table (`Jan`–`Dec`) with zero `Intl`, `toLocale*`, or `Date` formatting dependencies.
   - The `" (month to date)"` suffix is appended only when the loaded period was requested via `this_month` and spans the 1st of the current Cairo month through Cairo today (never for `Last month`, `Custom`, or other presets).
   - When the loaded period includes Cairo today, the screen displays `"Today's figures are still changing."`.
   - On the 1st through 3rd of the Cairo month under `This month (month to date)`, the screen also shows `"A new month has just started, so there is little data yet. Choose Last month or Last 7 days for more."`.
 - **In-Memory Lifecycle & Cairo Date Rollover**:
-  - Report scope, preset, custom range, chart/table view mode, and the last successfully loaded branch list live exclusively in `WorkspaceDataProvider` (never in URLs or `localStorage`/`sessionStorage`), surviving navigation between Billing, Payouts, and Reports, and clearing immediately on logout, `401`, and header branch change.
+  - Report scope (shared with `/reports/payouts`), Revenue's separate period selection (preset and custom range), chart/table view mode, and the last successfully loaded branch list live exclusively in `WorkspaceDataProvider` (never in URLs or `localStorage`/`sessionStorage`), surviving navigation between Billing, Payouts, and Reports, and clearing immediately on logout, `401`, and header branch change.
   - If the `Africa/Cairo` calendar date advances while the screen is open (detected on window focus or manual refresh), active presets automatically recompute for the new Cairo date (including moving `This month` into the new month) and announce the update politely without amounts, while `Custom` ranges remain untouched.
