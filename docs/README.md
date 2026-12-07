@@ -6,6 +6,7 @@ Documentation for **Avicenna Polyclinics** POS & Admin Dashboard.
 
 - [database-schema.md](./database-schema.md) — Raw SQL business schema (`server/src/db/migrations/`), constraints, triggers, `user_branches` multi-branch rules, indexes, `calculateSplit`, and Cairo ISO 8601 timestamp rules
 - [billing-input-and-split.md](./billing-input-and-split.md) — `GET /api/billing/limits`, structured over-cap error details, client numeric/percentage parsing table, and `shared/split-test-vectors.json` change-first rule
+- [revenue-report.md](./revenue-report.md) — `GET /api/reports/revenue` manager-only revenue report contract, revenue definition, 366-day limit, error order, route-audit rules, and `shared/revenue-report-fixture.json`
 
 ## Planned Documents
 

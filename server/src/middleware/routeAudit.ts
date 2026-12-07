@@ -28,6 +28,20 @@ export const NON_BRANCH_API_ROUTES: readonly RouteSignature[] = [
   { method: "POST", path: "/api/users/:id/reactivate" },
 ];
 
+/**
+ * Explicit allow-list of manager-only `/api` routes that legitimately read
+ * across several branches (accepting an explicit `branchId` or `scope=all`
+ * rather than being branch-scoped through `requireBranchAccess`).
+ *
+ * Every entry must be registered on the Express app and guarded by
+ * `requireManagerOnly()` (returning `403 MANAGER_ONLY`). Every future
+ * multi-branch manager route (for example, a payout balances report) must be
+ * added to this list.
+ */
+export const MULTI_BRANCH_MANAGER_API_ROUTES: readonly RouteSignature[] = [
+  { method: "GET", path: "/api/reports/revenue" },
+];
+
 export interface RegisteredRoute {
   method: string;
   path: string;
@@ -179,11 +193,53 @@ export function collectRegisteredRoutes(app: Express): RegisteredRoute[] {
   return routes;
 }
 
+export interface RouteAuditOptions {
+  readonly nonBranchRoutes?: readonly RouteSignature[];
+  readonly multiBranchManagerRoutes?: readonly RouteSignature[];
+}
+
+function hasStrictManagerOnlyGuard(
+  handlers: readonly RequestHandler[],
+): boolean {
+  return handlers.some((handler) => {
+    const meta = getRoleMiddlewareMetadata(handler);
+    return (
+      meta !== undefined &&
+      meta.allowedRoles.length === 1 &&
+      meta.allowedRoles[0] === "manager" &&
+      meta.denialCode === "MANAGER_ONLY"
+    );
+  });
+}
+
+function getStrictManagerDenialCode(
+  handlers: readonly RequestHandler[],
+): AuthDenialErrorCode | null {
+  for (const handler of handlers) {
+    const meta = getRoleMiddlewareMetadata(handler);
+    if (
+      meta !== undefined &&
+      meta.allowedRoles.length === 1 &&
+      meta.allowedRoles[0] === "manager"
+    ) {
+      return meta.denialCode;
+    }
+  }
+  return null;
+}
+
 /**
- * Returns any `/api/*` routes that are neither in `NON_BRANCH_API_ROUTES` nor
- * guarded by `requireBranchAccess` / `requireRecordBranchAccess`.
+ * Returns any `/api/*` routes that violate branch-scoping or multi-branch
+ * manager-route rules, as well as any `MULTI_BRANCH_MANAGER_API_ROUTES` entries
+ * that are not registered on the Express app.
  */
-export function findUnprotectedBranchRoutes(app: Express): RouteSignature[] {
+export function findUnprotectedBranchRoutes(
+  app: Express,
+  options: RouteAuditOptions = {},
+): RouteSignature[] {
+  const nonBranchRoutes = options.nonBranchRoutes ?? NON_BRANCH_API_ROUTES;
+  const multiBranchManagerRoutes =
+    options.multiBranchManagerRoutes ?? MULTI_BRANCH_MANAGER_API_ROUTES;
   const routes = collectRegisteredRoutes(app);
   const unprotected: RouteSignature[] = [];
 
@@ -192,11 +248,22 @@ export function findUnprotectedBranchRoutes(app: Express): RouteSignature[] {
       continue;
     }
 
-    const isExplicitlyNonBranch = NON_BRANCH_API_ROUTES.some(
+    const isExplicitlyNonBranch = nonBranchRoutes.some(
       (allowed) =>
         allowed.method === route.method && allowed.path === route.path,
     );
     if (isExplicitlyNonBranch) {
+      continue;
+    }
+
+    const isMultiBranchManagerRoute = multiBranchManagerRoutes.some(
+      (allowed) =>
+        allowed.method === route.method && allowed.path === route.path,
+    );
+    if (isMultiBranchManagerRoute) {
+      if (!hasStrictManagerOnlyGuard(route.handlers)) {
+        unprotected.push({ method: route.method, path: route.path });
+      }
       continue;
     }
 
@@ -205,6 +272,16 @@ export function findUnprotectedBranchRoutes(app: Express): RouteSignature[] {
     );
     if (!hasBranchGuard) {
       unprotected.push({ method: route.method, path: route.path });
+    }
+  }
+
+  for (const expected of multiBranchManagerRoutes) {
+    const isRegistered = routes.some(
+      (route) =>
+        route.method === expected.method && route.path === expected.path,
+    );
+    if (!isRegistered) {
+      unprotected.push({ method: expected.method, path: expected.path });
     }
   }
 
@@ -218,8 +295,9 @@ export interface BranchScopedManagerRoute {
 }
 
 /**
- * Returns every branch-scoped `/api/*` route (not in `NON_BRANCH_API_ROUTES`)
- * whose role middleware restricts access strictly to `["manager"]`.
+ * Returns every branch-scoped `/api/*` route (not in `NON_BRANCH_API_ROUTES`
+ * or `MULTI_BRANCH_MANAGER_API_ROUTES`) whose role middleware restricts access
+ * strictly to `["manager"]`.
  */
 export function findBranchScopedManagerRoutes(
   app: Express,
@@ -237,6 +315,14 @@ export function findBranchScopedManagerRoutes(
         allowed.method === route.method && allowed.path === route.path,
     );
     if (isExplicitlyNonBranch) {
+      continue;
+    }
+
+    const isMultiBranchManager = MULTI_BRANCH_MANAGER_API_ROUTES.some(
+      (allowed) =>
+        allowed.method === route.method && allowed.path === route.path,
+    );
+    if (isMultiBranchManager) {
       continue;
     }
 
@@ -258,4 +344,35 @@ export function findBranchScopedManagerRoutes(
   }
 
   return managerRoutes;
+}
+
+export interface MultiBranchManagerRouteAudit {
+  readonly method: string;
+  readonly path: string;
+  readonly registered: boolean;
+  readonly denialCode: AuthDenialErrorCode | null;
+}
+
+/**
+ * Audits every route declared in `MULTI_BRANCH_MANAGER_API_ROUTES` (or a
+ * custom list) against the Express app, reporting whether it is registered and
+ * its strict manager-only denial code (`MANAGER_ONLY`, `FORBIDDEN`, or `null`).
+ */
+export function findMultiBranchManagerRoutes(
+  app: Express,
+  multiBranchManagerRoutes: readonly RouteSignature[] = MULTI_BRANCH_MANAGER_API_ROUTES,
+): MultiBranchManagerRouteAudit[] {
+  const routes = collectRegisteredRoutes(app);
+  return multiBranchManagerRoutes.map((expected) => {
+    const matched = routes.find(
+      (route) =>
+        route.method === expected.method && route.path === expected.path,
+    );
+    return {
+      method: expected.method,
+      path: expected.path,
+      registered: matched !== undefined,
+      denialCode: matched ? getStrictManagerDenialCode(matched.handlers) : null,
+    };
+  });
 }

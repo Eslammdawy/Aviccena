@@ -403,3 +403,68 @@ export interface ReversedPayout {
 export interface ReversePayoutResponse {
   payout: ReversedPayout;
 }
+
+export interface RevenueAmountBreakdown {
+  billCount: number;
+  totalAmount: number;
+  clinicAmount: number;
+  platformAmount: number;
+  doctorAmount: number;
+}
+
+export type RevenueReportPeriod =
+  | {
+      fromDate: string;
+      toDate: string;
+      scope: "branch";
+      branchId: number;
+    }
+  | {
+      fromDate: string;
+      toDate: string;
+      scope: "all";
+      branchId: null;
+    };
+
+export interface RevenueReportTotals extends RevenueAmountBreakdown {
+  voidedCount: number;
+  voidedAmount: number;
+}
+
+export interface RevenueReportBranchRow extends RevenueAmountBreakdown {
+  branchId: number;
+  branchCode: string;
+  branchName: string;
+}
+
+export interface RevenueReportDayRow extends RevenueAmountBreakdown {
+  date: string;
+}
+
+export type RevenueReportByPaymentMethod = Record<
+  PaymentMethod,
+  RevenueAmountBreakdown
+>;
+
+export type RevenueReportByPatientSource = Record<
+  PatientSource,
+  RevenueAmountBreakdown
+>;
+
+export interface RevenueReportDoctorRow extends RevenueAmountBreakdown {
+  branchId: number;
+  branchCode: string;
+  doctorId: number;
+  doctorName: string;
+  doctorActive: boolean;
+}
+
+export interface RevenueReportResponse {
+  period: RevenueReportPeriod;
+  totals: RevenueReportTotals;
+  byBranch: RevenueReportBranchRow[];
+  byDay: RevenueReportDayRow[];
+  byPaymentMethod: RevenueReportByPaymentMethod;
+  byPatientSource: RevenueReportByPatientSource;
+  byDoctor: RevenueReportDoctorRow[];
+}

@@ -1,0 +1,287 @@
+{
+  "version": 1,
+  "branchReport": {
+    "period": {
+      "fromDate": "2026-12-01",
+      "toDate": "2026-12-02",
+      "scope": "branch",
+      "branchId": 1
+    },
+    "totals": {
+      "billCount": 2,
+      "totalAmount": 1500,
+      "clinicAmount": 400,
+      "platformAmount": 50,
+      "doctorAmount": 1050,
+      "voidedCount": 1,
+      "voidedAmount": 200
+    },
+    "byBranch": [
+      {
+        "branchId": 1,
+        "branchCode": "BR1",
+        "branchName": "North Clinic",
+        "billCount": 2,
+        "totalAmount": 1500,
+        "clinicAmount": 400,
+        "platformAmount": 50,
+        "doctorAmount": 1050
+      }
+    ],
+    "byDay": [
+      {
+        "date": "2026-12-01",
+        "billCount": 2,
+        "totalAmount": 1500,
+        "clinicAmount": 400,
+        "platformAmount": 50,
+        "doctorAmount": 1050
+      },
+      {
+        "date": "2026-12-02",
+        "billCount": 0,
+        "totalAmount": 0,
+        "clinicAmount": 0,
+        "platformAmount": 0,
+        "doctorAmount": 0
+      }
+    ],
+    "byPaymentMethod": {
+      "cash": {
+        "billCount": 1,
+        "totalAmount": 1000,
+        "clinicAmount": 300,
+        "platformAmount": 0,
+        "doctorAmount": 700
+      },
+      "card": {
+        "billCount": 1,
+        "totalAmount": 500,
+        "clinicAmount": 100,
+        "platformAmount": 50,
+        "doctorAmount": 350
+      },
+      "insurance": {
+        "billCount": 0,
+        "totalAmount": 0,
+        "clinicAmount": 0,
+        "platformAmount": 0,
+        "doctorAmount": 0
+      },
+      "bank_transfer": {
+        "billCount": 0,
+        "totalAmount": 0,
+        "clinicAmount": 0,
+        "platformAmount": 0,
+        "doctorAmount": 0
+      }
+    },
+    "byPatientSource": {
+      "doctor_referral": {
+        "billCount": 0,
+        "totalAmount": 0,
+        "clinicAmount": 0,
+        "platformAmount": 0,
+        "doctorAmount": 0
+      },
+      "clinic": {
+        "billCount": 1,
+        "totalAmount": 1000,
+        "clinicAmount": 300,
+        "platformAmount": 0,
+        "doctorAmount": 700
+      },
+      "vezeeta": {
+        "billCount": 1,
+        "totalAmount": 500,
+        "clinicAmount": 100,
+        "platformAmount": 50,
+        "doctorAmount": 350
+      }
+    },
+    "byDoctor": [
+      {
+        "branchId": 1,
+        "branchCode": "BR1",
+        "doctorId": 10,
+        "doctorName": "Dr. Nadia Karim",
+        "doctorActive": true,
+        "billCount": 1,
+        "totalAmount": 1000,
+        "clinicAmount": 300,
+        "platformAmount": 0,
+        "doctorAmount": 700
+      },
+      {
+        "branchId": 1,
+        "branchCode": "BR1",
+        "doctorId": 11,
+        "doctorName": "Dr. Omar Selim",
+        "doctorActive": false,
+        "billCount": 1,
+        "totalAmount": 500,
+        "clinicAmount": 100,
+        "platformAmount": 50,
+        "doctorAmount": 350
+      }
+    ]
+  },
+  "allBranchesReport": {
+    "period": {
+      "fromDate": "2026-12-01",
+      "toDate": "2026-12-02",
+      "scope": "all",
+      "branchId": null
+    },
+    "totals": {
+      "billCount": 3,
+      "totalAmount": 2300,
+      "clinicAmount": 640,
+      "platformAmount": 50,
+      "doctorAmount": 1610,
+      "voidedCount": 1,
+      "voidedAmount": 200
+    },
+    "byBranch": [
+      {
+        "branchId": 1,
+        "branchCode": "BR1",
+        "branchName": "North Clinic",
+        "billCount": 2,
+        "totalAmount": 1500,
+        "clinicAmount": 400,
+        "platformAmount": 50,
+        "doctorAmount": 1050
+      },
+      {
+        "branchId": 2,
+        "branchCode": "BR2",
+        "branchName": "East Clinic",
+        "billCount": 1,
+        "totalAmount": 800,
+        "clinicAmount": 240,
+        "platformAmount": 0,
+        "doctorAmount": 560
+      },
+      {
+        "branchId": 3,
+        "branchCode": "BR3",
+        "branchName": "West Clinic",
+        "billCount": 0,
+        "totalAmount": 0,
+        "clinicAmount": 0,
+        "platformAmount": 0,
+        "doctorAmount": 0
+      }
+    ],
+    "byDay": [
+      {
+        "date": "2026-12-01",
+        "billCount": 2,
+        "totalAmount": 1500,
+        "clinicAmount": 400,
+        "platformAmount": 50,
+        "doctorAmount": 1050
+      },
+      {
+        "date": "2026-12-02",
+        "billCount": 1,
+        "totalAmount": 800,
+        "clinicAmount": 240,
+        "platformAmount": 0,
+        "doctorAmount": 560
+      }
+    ],
+    "byPaymentMethod": {
+      "cash": {
+        "billCount": 1,
+        "totalAmount": 1000,
+        "clinicAmount": 300,
+        "platformAmount": 0,
+        "doctorAmount": 700
+      },
+      "card": {
+        "billCount": 1,
+        "totalAmount": 500,
+        "clinicAmount": 100,
+        "platformAmount": 50,
+        "doctorAmount": 350
+      },
+      "insurance": {
+        "billCount": 0,
+        "totalAmount": 0,
+        "clinicAmount": 0,
+        "platformAmount": 0,
+        "doctorAmount": 0
+      },
+      "bank_transfer": {
+        "billCount": 1,
+        "totalAmount": 800,
+        "clinicAmount": 240,
+        "platformAmount": 0,
+        "doctorAmount": 560
+      }
+    },
+    "byPatientSource": {
+      "doctor_referral": {
+        "billCount": 1,
+        "totalAmount": 800,
+        "clinicAmount": 240,
+        "platformAmount": 0,
+        "doctorAmount": 560
+      },
+      "clinic": {
+        "billCount": 1,
+        "totalAmount": 1000,
+        "clinicAmount": 300,
+        "platformAmount": 0,
+        "doctorAmount": 700
+      },
+      "vezeeta": {
+        "billCount": 1,
+        "totalAmount": 500,
+        "clinicAmount": 100,
+        "platformAmount": 50,
+        "doctorAmount": 350
+      }
+    },
+    "byDoctor": [
+      {
+        "branchId": 1,
+        "branchCode": "BR1",
+        "doctorId": 10,
+        "doctorName": "Dr. Nadia Karim",
+        "doctorActive": true,
+        "billCount": 1,
+        "totalAmount": 1000,
+        "clinicAmount": 300,
+        "platformAmount": 0,
+        "doctorAmount": 700
+      },
+      {
+        "branchId": 2,
+        "branchCode": "BR2",
+        "doctorId": 20,
+        "doctorName": "Dr. Nadia Karim",
+        "doctorActive": true,
+        "billCount": 1,
+        "totalAmount": 800,
+        "clinicAmount": 240,
+        "platformAmount": 0,
+        "doctorAmount": 560
+      },
+      {
+        "branchId": 1,
+        "branchCode": "BR1",
+        "doctorId": 11,
+        "doctorName": "Dr. Omar Selim",
+        "doctorActive": false,
+        "billCount": 1,
+        "totalAmount": 500,
+        "clinicAmount": 100,
+        "platformAmount": 50,
+        "doctorAmount": 350
+      }
+    ]
+  }
+}

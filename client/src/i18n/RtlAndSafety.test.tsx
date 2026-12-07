@@ -9,6 +9,7 @@ import { messages } from "./messages";
 import { AppShell } from "../routes/AppRoutes";
 import { TestPatientConsumer } from "../test/TestPatientConsumer";
 import { installFetchMock, jsonResponse, makeBranch, makeUser } from "../test/mockFetch";
+import { getCairoTodayDate } from "../utils/cairoDate";
 
 const CLIENT_SRC_DIR = path.resolve(import.meta.dirname, "..");
 
@@ -367,6 +368,7 @@ describe("RTL readiness, mixed Arabic/English display, and static client safety 
   it("renders PayoutsScreen cleanly in dir='rtl' with dir='auto' doctor names and reversal reasons and dir='ltr' references, amounts, and times", async () => {
     applyDocumentLocale("ar");
     expect(document.documentElement.dir).toBe("rtl");
+    const today = getCairoTodayDate();
 
     const b1 = makeBranch(1, "BR1", "الفرع الرئيسي Downtown");
     const manager = makeUser({
@@ -403,18 +405,18 @@ describe("RTL readiness, mixed Arabic/English display, and static client safety 
               doctorId: 1,
               doctorName: "د. سارة Ahmed",
               doctorActive: true,
-              forDate: "2026-12-06",
+              forDate: today,
               amount: 400,
               method: "cash",
-              createdAt: "2026-12-06T14:25:00+02:00",
+              createdAt: `${today}T14:25:00+02:00`,
               reversed: true,
-              reversedAt: "2026-12-06T15:10:00+02:00",
+              reversedAt: `${today}T15:10:00+02:00`,
               reversalReason: "خطأ في الصرف Wrong payout",
             },
           ],
           dateWindow: {
             earliestDate: null,
-            latestDate: "2026-12-06",
+            latestDate: today,
           },
         });
       }
@@ -441,7 +443,7 @@ describe("RTL readiness, mixed Arabic/English display, and static client safety 
           },
           dateWindow: {
             earliestDate: null,
-            latestDate: "2026-12-06",
+            latestDate: today,
           },
         });
       }
@@ -481,7 +483,7 @@ describe("RTL readiness, mixed Arabic/English display, and static client safety 
     const payBtn = screen.getByRole("button", {
       name: messages.payouts.balances.payButtonAriaLabel(
         "د. سارة Ahmed",
-        "2026-12-06",
+        today,
       ),
     });
     await uiUser.click(payBtn);
@@ -501,6 +503,7 @@ describe("RTL readiness, mixed Arabic/English display, and static client safety 
   it("renders ReversePayoutDialog cleanly in dir='rtl' with dir='auto' doctor and reason field", async () => {
     applyDocumentLocale("ar");
     expect(document.documentElement.dir).toBe("rtl");
+    const today = getCairoTodayDate();
 
     const b1 = makeBranch(1, "BR1", "الفرع الرئيسي Downtown");
     const manager = makeUser({
@@ -528,10 +531,10 @@ describe("RTL readiness, mixed Arabic/English display, and static client safety 
               doctorId: 1,
               doctorName: "د. سارة Ahmed",
               doctorActive: true,
-              forDate: "2026-12-06",
+              forDate: today,
               amount: 400,
               method: "cash",
-              createdAt: "2026-12-06T14:25:00+02:00",
+              createdAt: `${today}T14:25:00+02:00`,
               reversed: false,
               reversedAt: null,
               reversalReason: null,
@@ -539,7 +542,7 @@ describe("RTL readiness, mixed Arabic/English display, and static client safety 
           ],
           dateWindow: {
             earliestDate: null,
-            latestDate: "2026-12-06",
+            latestDate: today,
           },
         });
       }
@@ -566,7 +569,7 @@ describe("RTL readiness, mixed Arabic/English display, and static client safety 
           },
           dateWindow: {
             earliestDate: null,
-            latestDate: "2026-12-06",
+            latestDate: today,
           },
         });
       }

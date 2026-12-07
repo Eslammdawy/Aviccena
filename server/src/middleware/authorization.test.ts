@@ -13,12 +13,15 @@ import { formatCairoIsoTimestamp } from "../utils/time.js";
 import {
   getAuthorizedRecord,
   requireBranchAccess,
+  requireManagerOnly,
   requireRecordBranchAccess,
   requireRole,
 } from "./auth.js";
 import {
   findBranchScopedManagerRoutes,
+  findMultiBranchManagerRoutes,
   findUnprotectedBranchRoutes,
+  MULTI_BRANCH_MANAGER_API_ROUTES,
 } from "./routeAudit.js";
 
 const ALLOWED_ORIGIN = "http://localhost:5173";
@@ -1113,6 +1116,94 @@ describe("Step 2.3 authorization, must_change_password, role, branch, and cross-
     expect(findUnprotectedBranchRoutes(unprotectedApp)).toEqual([
       { method: "GET", path: "/api/test/unguarded-branch-endpoint" },
     ]);
+
+    // 1. Registered /api/reports/* route not on any list and without requireBranchAccess is flagged
+    const unlistedReportsApp = createApp(db, {
+      enableRequestLogging: false,
+      passwordService: createFastPasswordService(),
+      allowedOrigins: [ALLOWED_ORIGIN],
+      sessionPruneIntervalMs: 0,
+      extraApiRoutes: (router) => {
+        router.get("/reports/unlisted", requireManagerOnly(), (_req, res) => {
+          res.status(200).json({ ok: true });
+        });
+      },
+    });
+    apps.push(unlistedReportsApp);
+    expect(findUnprotectedBranchRoutes(unlistedReportsApp)).toEqual([
+      { method: "GET", path: "/api/reports/unlisted" },
+    ]);
+
+    // 2. Entry in multiBranchManagerRoutes matching no registered route is flagged
+    expect(
+      findUnprotectedBranchRoutes(prodApp, {
+        multiBranchManagerRoutes: [
+          ...MULTI_BRANCH_MANAGER_API_ROUTES,
+          { method: "GET", path: "/api/reports/missing-from-app" },
+        ],
+      }),
+    ).toEqual([{ method: "GET", path: "/api/reports/missing-from-app" }]);
+
+    // 3. Multi-branch route listed without any role guard is flagged
+    const noGuardMultiApp = createApp(db, {
+      enableRequestLogging: false,
+      passwordService: createFastPasswordService(),
+      allowedOrigins: [ALLOWED_ORIGIN],
+      sessionPruneIntervalMs: 0,
+      extraApiRoutes: (router) => {
+        router.get("/reports/no-guard", (_req, res) => {
+          res.status(200).json({ ok: true });
+        });
+      },
+    });
+    apps.push(noGuardMultiApp);
+    expect(
+      findUnprotectedBranchRoutes(noGuardMultiApp, {
+        multiBranchManagerRoutes: [
+          ...MULTI_BRANCH_MANAGER_API_ROUTES,
+          { method: "GET", path: "/api/reports/no-guard" },
+        ],
+      }),
+    ).toEqual([{ method: "GET", path: "/api/reports/no-guard" }]);
+
+    // 4. Multi-branch route using requireRole("manager") (FORBIDDEN) instead of requireManagerOnly() is flagged
+    const wrongGuardMultiApp = createApp(db, {
+      enableRequestLogging: false,
+      passwordService: createFastPasswordService(),
+      allowedOrigins: [ALLOWED_ORIGIN],
+      sessionPruneIntervalMs: 0,
+      extraApiRoutes: (router) => {
+        router.get("/reports/wrong-guard", requireRole("manager"), (_req, res) => {
+          res.status(200).json({ ok: true });
+        });
+      },
+    });
+    apps.push(wrongGuardMultiApp);
+    expect(
+      findUnprotectedBranchRoutes(wrongGuardMultiApp, {
+        multiBranchManagerRoutes: [
+          ...MULTI_BRANCH_MANAGER_API_ROUTES,
+          { method: "GET", path: "/api/reports/wrong-guard" },
+        ],
+      }),
+    ).toEqual([{ method: "GET", path: "/api/reports/wrong-guard" }]);
+
+    // 5. Route reading branchId without requireBranchAccess and not on MULTI_BRANCH_MANAGER_API_ROUTES is flagged
+    const branchReaderApp = createApp(db, {
+      enableRequestLogging: false,
+      passwordService: createFastPasswordService(),
+      allowedOrigins: [ALLOWED_ORIGIN],
+      sessionPruneIntervalMs: 0,
+      extraApiRoutes: (router) => {
+        router.get("/test/reads-branch-id", requireManagerOnly(), (req, res) => {
+          res.status(200).json({ branchId: req.query.branchId ?? null });
+        });
+      },
+    });
+    apps.push(branchReaderApp);
+    expect(findUnprotectedBranchRoutes(branchReaderApp)).toEqual([
+      { method: "GET", path: "/api/test/reads-branch-id" },
+    ]);
   });
 
   it("performs zero DB writes on denials and logs user id + error code safely without secrets", async () => {
@@ -1235,18 +1326,18 @@ describe("Step 2.3 authorization, must_change_password, role, branch, and cross-
     }
   });
 
-  it("enforces 403 MANAGER_ONLY on every branch-scoped manager-only route except the explicit temporary doctor exception", async () => {
-    const nowMs = Date.parse("2026-12-06T10:00:00Z");
-    const { db, seeded } = setupTestDb(nowMs);
+  it("enforces 403 MANAGER_ONLY on every branch-scoped and multi-branch manager-only route except the explicit temporary doctor exception", async () => {
+    let currentNowMs = Date.parse("2026-12-06T10:00:00Z");
+    const { db, seeded } = setupTestDb(currentNowMs);
     const { app, srv } = await bootApp(db, {
       enableRequestLogging: false,
-      now: () => new Date(nowMs),
+      now: () => new Date(currentNowMs),
     });
     const recOne = await loginAs(srv.baseUrl, "rec_one", "ReceptionPass123!");
     const recMulti = await loginAs(srv.baseUrl, "rec_multi", "ReceptionPass123!");
     const mgr = await loginAs(srv.baseUrl, "mgr_null", "ManagerPass123!");
 
-    const nowIso = formatCairoIsoTimestamp(new Date(nowMs));
+    const nowIso = formatCairoIsoTimestamp(new Date(currentNowMs));
     const todayCairo = nowIso.slice(0, 10);
 
     // Seed a transaction and a payout in branch 1 so real HTTP requests target valid records
@@ -1291,7 +1382,7 @@ describe("Step 2.3 authorization, must_change_password, role, branch, and cross-
 
     const samplePayloadByRoute: Record<
       string,
-      { urlPath: string; body: Record<string, unknown> }
+      { urlPath: string; body?: Record<string, unknown> }
     > = {
       "POST /api/transactions/:id/void": {
         urlPath: `/api/transactions/${txId}/void`,
@@ -1300,6 +1391,9 @@ describe("Step 2.3 authorization, must_change_password, role, branch, and cross-
       "POST /api/payouts/:id/reverse": {
         urlPath: `/api/payouts/${payoutId}/reverse`,
         body: { branchId: seeded.branch1Id, reason: "Structural check reverse" },
+      },
+      "GET /api/reports/revenue": {
+        urlPath: `/api/reports/revenue?scope=all&fromDate=${todayCairo}&toDate=${todayCairo}`,
       },
     };
 
@@ -1329,7 +1423,7 @@ describe("Step 2.3 authorization, must_change_password, role, branch, and cross-
           Origin: ALLOWED_ORIGIN,
           cookie: recOne.cookie,
         },
-        body: JSON.stringify(sample.body),
+        ...(sample.body ? { body: JSON.stringify(sample.body) } : {}),
       });
       expect(recRes.status, `Expected 403 for receptionist on ${signature}`).toBe(403);
       const recJson = (await recRes.json()) as { error: { code: string } };
@@ -1345,7 +1439,7 @@ describe("Step 2.3 authorization, must_change_password, role, branch, and cross-
           Origin: ALLOWED_ORIGIN,
           cookie: recMulti.cookie,
         },
-        body: JSON.stringify(sample.body),
+        ...(sample.body ? { body: JSON.stringify(sample.body) } : {}),
       });
       expect(multiRes.status).toBe(403);
       const multiJson = (await multiRes.json()) as { error: { code: string } };
@@ -1359,9 +1453,100 @@ describe("Step 2.3 authorization, must_change_password, role, branch, and cross-
           Origin: ALLOWED_ORIGIN,
           cookie: mgr.cookie,
         },
-        body: JSON.stringify(sample.body),
+        ...(sample.body ? { body: JSON.stringify(sample.body) } : {}),
       });
       expect(mgrRes.status).toBe(200);
     }
+
+    // Multi-branch manager routes declared in MULTI_BRANCH_MANAGER_API_ROUTES
+    const multiBranchRoutes = findMultiBranchManagerRoutes(app);
+    expect(multiBranchRoutes.length).toBeGreaterThanOrEqual(1);
+    expect(
+      multiBranchRoutes.map((r) => `${r.method} ${r.path}`),
+    ).toEqual(
+      MULTI_BRANCH_MANAGER_API_ROUTES.map((r) => `${r.method} ${r.path}`),
+    );
+
+    const recOneSessionBefore = db
+      .prepare(
+        "SELECT id, last_activity_at, idle_expires_at FROM sessions WHERE user_id = ? ORDER BY id DESC LIMIT 1",
+      )
+      .get(seeded.recOneId) as {
+      id: number;
+      last_activity_at: string;
+      idle_expires_at: string;
+    };
+    const recMultiSessionBefore = db
+      .prepare(
+        "SELECT id, last_activity_at, idle_expires_at FROM sessions WHERE user_id = ? ORDER BY id DESC LIMIT 1",
+      )
+      .get(seeded.recMultiId) as {
+      id: number;
+      last_activity_at: string;
+      idle_expires_at: string;
+    };
+
+    // Advance past 60s throttle so any accidental idle slide would write to DB
+    currentNowMs += 2 * 60 * 1000;
+    const auditCountBefore = (
+      db.prepare("SELECT COUNT(*) AS count FROM audit_log").get() as {
+        count: number;
+      }
+    ).count;
+
+    for (const route of multiBranchRoutes) {
+      const signature = `${route.method} ${route.path}`;
+      expect(route.registered, `Multi-branch route ${signature} must be registered`).toBe(true);
+      expect(
+        route.denialCode,
+        `Multi-branch manager route ${signature} must use requireManagerOnly()`,
+      ).toBe("MANAGER_ONLY");
+
+      const sample = samplePayloadByRoute[signature];
+      if (!sample) {
+        throw new Error(
+          `Missing sample HTTP request in structural test for multi-branch manager route: ${signature}`,
+        );
+      }
+
+      for (const recCookie of [recOne.cookie, recMulti.cookie]) {
+        const res = await fetch(`${srv.baseUrl}${sample.urlPath}`, {
+          method: route.method,
+          headers: { cookie: recCookie },
+        });
+        expect(res.status).toBe(403);
+        const body = (await res.json()) as {
+          error: { code: string; message: string };
+        };
+        expect(body).toEqual({
+          error: {
+            code: "MANAGER_ONLY",
+            message: "Only a manager can perform this action",
+          },
+        });
+      }
+
+      const mgrRes = await fetch(`${srv.baseUrl}${sample.urlPath}`, {
+        method: route.method,
+        headers: { cookie: mgr.cookie },
+      });
+      expect(mgrRes.status).toBe(200);
+    }
+
+    const auditCountAfter = (
+      db.prepare("SELECT COUNT(*) AS count FROM audit_log").get() as {
+        count: number;
+      }
+    ).count;
+    expect(auditCountAfter).toBe(auditCountBefore);
+
+    const recOneSessionAfter = db
+      .prepare("SELECT id, last_activity_at, idle_expires_at FROM sessions WHERE id = ?")
+      .get(recOneSessionBefore.id);
+    const recMultiSessionAfter = db
+      .prepare("SELECT id, last_activity_at, idle_expires_at FROM sessions WHERE id = ?")
+      .get(recMultiSessionBefore.id);
+    expect(recOneSessionAfter).toEqual(recOneSessionBefore);
+    expect(recMultiSessionAfter).toEqual(recMultiSessionBefore);
   });
 });
