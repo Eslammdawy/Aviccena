@@ -1395,6 +1395,9 @@ describe("Step 2.3 authorization, must_change_password, role, branch, and cross-
       "GET /api/reports/revenue": {
         urlPath: `/api/reports/revenue?scope=all&fromDate=${todayCairo}&toDate=${todayCairo}`,
       },
+      "GET /api/reports/payout-balances": {
+        urlPath: `/api/reports/payout-balances?scope=all&fromDate=${todayCairo}&toDate=${todayCairo}`,
+      },
     };
 
     for (const route of discovered) {

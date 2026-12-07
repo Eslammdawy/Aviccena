@@ -3,10 +3,20 @@ import { Router } from "express";
 import { AUTH_DENIAL_MESSAGES, requireManagerOnly } from "../middleware/auth.js";
 import { createAuthDenialError } from "../middleware/errorHandler.js";
 import {
+  createPayoutBalancesReportQuerySchema,
   createRevenueReportQuerySchema,
   MAX_REVENUE_REPORT_DAYS,
   PATIENT_SOURCES,
+  serializePayoutBalancesReport,
   serializeRevenueReport,
+  type PayoutBalanceAmountTotalsDto,
+  type PayoutBalancesReportBranchRowDto,
+  type PayoutBalancesReportDateRowDto,
+  type PayoutBalancesReportDoctorRowDto,
+  type PayoutBalancesReportPeriodDto,
+  type PayoutBalancesReportQuery,
+  type PayoutBalancesReportResponse,
+  type PayoutBalancesReportTotalsDto,
   type RevenueAmountBreakdownDto,
   type RevenueReportBranchRowDto,
   type RevenueReportByPatientSourceDto,
@@ -17,6 +27,9 @@ import {
   type RevenueReportQuery,
   type RevenueReportResponse,
   type RevenueReportTotalsDto,
+  type SerializablePayoutBalancesBranchScopeRow,
+  type SerializablePayoutBalancesDateRow,
+  type SerializablePayoutBalancesDoctorRow,
   type SerializableRevenueReportBranchRow,
   type SerializableRevenueReportDayRow,
   type SerializableRevenueReportDoctorRow,
@@ -25,6 +38,14 @@ import {
 import { formatCairoDate } from "../utils/time.js";
 
 export type {
+  PayoutBalanceAmountTotalsDto,
+  PayoutBalancesReportBranchRowDto,
+  PayoutBalancesReportDateRowDto,
+  PayoutBalancesReportDoctorRowDto,
+  PayoutBalancesReportPeriodDto,
+  PayoutBalancesReportQuery,
+  PayoutBalancesReportResponse,
+  PayoutBalancesReportTotalsDto,
   RevenueAmountBreakdownDto,
   RevenueReportBranchRowDto,
   RevenueReportByPatientSourceDto,
@@ -36,7 +57,13 @@ export type {
   RevenueReportResponse,
   RevenueReportTotalsDto,
 };
-export { MAX_REVENUE_REPORT_DAYS, PATIENT_SOURCES, serializeRevenueReport };
+export {
+  createPayoutBalancesReportQuerySchema,
+  MAX_REVENUE_REPORT_DAYS,
+  PATIENT_SOURCES,
+  serializePayoutBalancesReport,
+  serializeRevenueReport,
+};
 
 export interface ReportsRouterDeps {
   db: Database.Database;
@@ -53,6 +80,12 @@ export interface RevenueReportQueryPlan {
   readonly byBranch: PreparedReportSqlStatement;
   readonly byDay: PreparedReportSqlStatement;
   readonly byDoctor: PreparedReportSqlStatement;
+}
+
+export interface PayoutBalancesReportQueryPlan {
+  readonly branches: PreparedReportSqlStatement;
+  readonly byDoctor: PreparedReportSqlStatement;
+  readonly doctorDates: PreparedReportSqlStatement;
 }
 
 /**
@@ -236,6 +269,148 @@ export function buildRevenueReportQueries(
   };
 }
 
+/**
+ * Builds the exact parameterized SQL statements for `GET /api/reports/payout-balances`.
+ * Balances are computed per `(branch_id, doctor_id, date)` first (`owed - paid`
+ * over non-voided `transactions` by `business_date` and non-reversed
+ * `doctor_payouts` by `for_date`) so an overpayment on one day never cancels
+ * debt on another day. Never reads `reservations`, patient data, creators,
+ * references, or reasons.
+ */
+export function buildPayoutBalancesReportQueries(
+  query: PayoutBalancesReportQuery,
+): PayoutBalancesReportQueryPlan {
+  const buildDateFilter = (
+    dateColumn: string,
+  ): {
+    whereSql: string;
+    params: Array<string | number>;
+  } => {
+    const clauses: string[] = [];
+    const params: Array<string | number> = [];
+
+    if (query.scope === "branch") {
+      clauses.push("branch_id = ?");
+      params.push(query.branchId);
+    }
+
+    clauses.push(`${dateColumn} >= ?`);
+    params.push(query.fromDate);
+    clauses.push(`${dateColumn} <= ?`);
+    params.push(query.toDate);
+
+    return {
+      whereSql: clauses.join(" AND "),
+      params,
+    };
+  };
+
+  const txFilter = buildDateFilter("business_date");
+  const payoutFilter = buildDateFilter("for_date");
+
+  const dailyBalancesCte = `WITH daily_events AS (
+    SELECT
+      branch_id,
+      doctor_id,
+      business_date AS date,
+      doctor_amount AS owed_amount,
+      0 AS paid_amount
+    FROM transactions
+    WHERE ${txFilter.whereSql} AND voided_at IS NULL
+    UNION ALL
+    SELECT
+      branch_id,
+      doctor_id,
+      for_date AS date,
+      0 AS owed_amount,
+      amount AS paid_amount
+    FROM doctor_payouts
+    WHERE ${payoutFilter.whereSql} AND reversed_at IS NULL
+  ),
+  daily_balances AS (
+    SELECT
+      branch_id,
+      doctor_id,
+      date,
+      SUM(owed_amount) AS owed_amount,
+      SUM(paid_amount) AS paid_amount,
+      SUM(owed_amount) - SUM(paid_amount) AS balance_amount
+    FROM daily_events
+    GROUP BY branch_id, doctor_id, date
+    HAVING SUM(owed_amount) != 0 OR SUM(paid_amount) != 0
+  )`;
+
+  const branchesSql = `SELECT
+    b.id AS branch_id,
+    b.code AS branch_code,
+    b.name AS branch_name
+  FROM branches b
+  ${query.scope === "branch" ? "WHERE b.id = ?" : ""}
+  ORDER BY b.code COLLATE NOCASE ASC, b.id ASC`;
+
+  const byDoctorSql = `${dailyBalancesCte},
+  doctor_agg AS (
+    SELECT
+      branch_id,
+      doctor_id,
+      SUM(owed_amount) AS owed_amount,
+      SUM(paid_amount) AS paid_amount,
+      SUM(CASE WHEN balance_amount > 0 THEN balance_amount ELSE 0 END) AS outstanding_amount,
+      SUM(CASE WHEN balance_amount < 0 THEN -balance_amount ELSE 0 END) AS overpaid_amount,
+      SUM(CASE WHEN balance_amount > 0 THEN 1 ELSE 0 END) AS open_date_count,
+      MIN(CASE WHEN balance_amount > 0 THEN date ELSE NULL END) AS oldest_open_date
+    FROM daily_balances
+    GROUP BY branch_id, doctor_id
+  )
+  SELECT
+    a.branch_id AS branch_id,
+    b.code AS branch_code,
+    a.doctor_id AS doctor_id,
+    d.name AS doctor_name,
+    d.active AS doctor_active,
+    a.owed_amount AS owed_amount,
+    a.paid_amount AS paid_amount,
+    a.outstanding_amount AS outstanding_amount,
+    a.overpaid_amount AS overpaid_amount,
+    a.open_date_count AS open_date_count,
+    a.oldest_open_date AS oldest_open_date
+  FROM doctor_agg a
+  INNER JOIN doctors d
+    ON d.id = a.doctor_id AND d.branch_id = a.branch_id
+  INNER JOIN branches b
+    ON b.id = a.branch_id
+  ORDER BY a.outstanding_amount DESC, a.overpaid_amount DESC, d.name COLLATE NOCASE ASC, a.doctor_id ASC`;
+
+  const doctorDatesSql = `${dailyBalancesCte}
+  SELECT
+    branch_id,
+    doctor_id,
+    date,
+    owed_amount,
+    paid_amount,
+    balance_amount
+  FROM daily_balances
+  WHERE balance_amount != 0
+  ORDER BY branch_id ASC, doctor_id ASC, date ASC`;
+
+  const dailyParams = [...txFilter.params, ...payoutFilter.params];
+
+  return {
+    branches: {
+      sql: branchesSql,
+      params: query.scope === "branch" ? [query.branchId] : [],
+    },
+    byDoctor: {
+      sql: byDoctorSql,
+      params: dailyParams,
+    },
+    doctorDates: {
+      sql: doctorDatesSql,
+      params: dailyParams,
+    },
+  };
+}
+
 export function createReportsRouter(deps: ReportsRouterDeps): Router {
   const router = Router();
   const now = deps.now ?? (() => new Date());
@@ -332,6 +507,98 @@ export function createReportsRouter(deps: ReportsRouterDeps): Router {
         byDayRows,
         byDoctorRows,
       });
+
+      res.status(200).json(responseBody);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get("/payout-balances", requireManagerOnly(), (req, res, next) => {
+    try {
+      if (!req.auth) {
+        next(
+          createAuthDenialError(
+            401,
+            "UNAUTHENTICATED",
+            AUTH_DENIAL_MESSAGES.UNAUTHENTICATED,
+          ),
+        );
+        return;
+      }
+
+      const todayCairo = formatCairoDate(now());
+      const parsedQuery = createPayoutBalancesReportQuerySchema(
+        todayCairo,
+      ).safeParse(req.query);
+      if (!parsedQuery.success) {
+        next(parsedQuery.error);
+        return;
+      }
+
+      const query = parsedQuery.data;
+
+      if (
+        query.scope === "branch" &&
+        !req.auth.allowedBranchIds.has(query.branchId)
+      ) {
+        next(
+          createAuthDenialError(
+            404,
+            "NOT_FOUND",
+            AUTH_DENIAL_MESSAGES.BRANCH_NOT_FOUND,
+          ),
+        );
+        return;
+      }
+
+      const plan = buildPayoutBalancesReportQueries(query);
+
+      const { branchRows, byDoctorRows, doctorDateRows } =
+        deps.db.transaction(() => {
+          const branchRows = deps.db
+            .prepare(plan.branches.sql)
+            .all(
+              ...plan.branches.params,
+            ) as SerializablePayoutBalancesBranchScopeRow[];
+
+          const byDoctorRows = deps.db
+            .prepare(plan.byDoctor.sql)
+            .all(
+              ...plan.byDoctor.params,
+            ) as SerializablePayoutBalancesDoctorRow[];
+
+          const doctorDateRows = deps.db
+            .prepare(plan.doctorDates.sql)
+            .all(
+              ...plan.doctorDates.params,
+            ) as SerializablePayoutBalancesDateRow[];
+
+          return { branchRows, byDoctorRows, doctorDateRows };
+        })();
+
+      const period: PayoutBalancesReportPeriodDto =
+        query.scope === "branch"
+          ? {
+              fromDate: query.fromDate,
+              toDate: query.toDate,
+              scope: "branch",
+              branchId: query.branchId,
+            }
+          : {
+              fromDate: query.fromDate,
+              toDate: query.toDate,
+              scope: "all",
+              branchId: null,
+            };
+
+      const responseBody: PayoutBalancesReportResponse =
+        serializePayoutBalancesReport({
+          period,
+          branchRows,
+          byDoctorRows,
+          doctorDateRows,
+        });
 
       res.status(200).json(responseBody);
     } catch (err) {

@@ -1,0 +1,226 @@
+{
+  "version": 1,
+  "branchReport": {
+    "period": {
+      "fromDate": "2026-12-01",
+      "toDate": "2026-12-03",
+      "scope": "branch",
+      "branchId": 1
+    },
+    "totals": {
+      "owedAmount": 2000,
+      "paidAmount": 1850,
+      "outstandingAmount": 400,
+      "overpaidAmount": 250
+    },
+    "byBranch": [
+      {
+        "branchId": 1,
+        "branchCode": "BR1",
+        "branchName": "North Clinic",
+        "owedAmount": 2000,
+        "paidAmount": 1850,
+        "outstandingAmount": 400,
+        "overpaidAmount": 250
+      }
+    ],
+    "byDoctor": [
+      {
+        "branchId": 1,
+        "branchCode": "BR1",
+        "doctorId": 10,
+        "doctorName": "Dr. Nadia Karim",
+        "doctorActive": true,
+        "owedAmount": 1500,
+        "paidAmount": 1250,
+        "outstandingAmount": 400,
+        "overpaidAmount": 150,
+        "openDateCount": 1,
+        "oldestOpenDate": "2026-12-03",
+        "dates": [
+          {
+            "date": "2026-12-01",
+            "owedAmount": 200,
+            "paidAmount": 350,
+            "balanceAmount": -150
+          },
+          {
+            "date": "2026-12-03",
+            "owedAmount": 600,
+            "paidAmount": 200,
+            "balanceAmount": 400
+          }
+        ]
+      },
+      {
+        "branchId": 1,
+        "branchCode": "BR1",
+        "doctorId": 11,
+        "doctorName": "Dr. Omar Selim",
+        "doctorActive": false,
+        "owedAmount": 0,
+        "paidAmount": 100,
+        "outstandingAmount": 0,
+        "overpaidAmount": 100,
+        "openDateCount": 0,
+        "oldestOpenDate": null,
+        "dates": [
+          {
+            "date": "2026-12-02",
+            "owedAmount": 0,
+            "paidAmount": 100,
+            "balanceAmount": -100
+          }
+        ]
+      },
+      {
+        "branchId": 1,
+        "branchCode": "BR1",
+        "doctorId": 12,
+        "doctorName": "Dr. Salma Hany",
+        "doctorActive": true,
+        "owedAmount": 500,
+        "paidAmount": 500,
+        "outstandingAmount": 0,
+        "overpaidAmount": 0,
+        "openDateCount": 0,
+        "oldestOpenDate": null,
+        "dates": []
+      }
+    ]
+  },
+  "allBranchesReport": {
+    "period": {
+      "fromDate": "2026-12-01",
+      "toDate": "2026-12-03",
+      "scope": "all",
+      "branchId": null
+    },
+    "totals": {
+      "owedAmount": 3100,
+      "paidAmount": 2550,
+      "outstandingAmount": 800,
+      "overpaidAmount": 250
+    },
+    "byBranch": [
+      {
+        "branchId": 1,
+        "branchCode": "BR1",
+        "branchName": "North Clinic",
+        "owedAmount": 2000,
+        "paidAmount": 1850,
+        "outstandingAmount": 400,
+        "overpaidAmount": 250
+      },
+      {
+        "branchId": 2,
+        "branchCode": "BR2",
+        "branchName": "East Clinic",
+        "owedAmount": 1100,
+        "paidAmount": 700,
+        "outstandingAmount": 400,
+        "overpaidAmount": 0
+      },
+      {
+        "branchId": 3,
+        "branchCode": "BR3",
+        "branchName": "West Clinic",
+        "owedAmount": 0,
+        "paidAmount": 0,
+        "outstandingAmount": 0,
+        "overpaidAmount": 0
+      }
+    ],
+    "byDoctor": [
+      {
+        "branchId": 1,
+        "branchCode": "BR1",
+        "doctorId": 10,
+        "doctorName": "Dr. Nadia Karim",
+        "doctorActive": true,
+        "owedAmount": 1500,
+        "paidAmount": 1250,
+        "outstandingAmount": 400,
+        "overpaidAmount": 150,
+        "openDateCount": 1,
+        "oldestOpenDate": "2026-12-03",
+        "dates": [
+          {
+            "date": "2026-12-01",
+            "owedAmount": 200,
+            "paidAmount": 350,
+            "balanceAmount": -150
+          },
+          {
+            "date": "2026-12-03",
+            "owedAmount": 600,
+            "paidAmount": 200,
+            "balanceAmount": 400
+          }
+        ]
+      },
+      {
+        "branchId": 2,
+        "branchCode": "BR2",
+        "doctorId": 20,
+        "doctorName": "Dr. Nadia Karim",
+        "doctorActive": true,
+        "owedAmount": 1100,
+        "paidAmount": 700,
+        "outstandingAmount": 400,
+        "overpaidAmount": 0,
+        "openDateCount": 2,
+        "oldestOpenDate": "2026-12-01",
+        "dates": [
+          {
+            "date": "2026-12-01",
+            "owedAmount": 800,
+            "paidAmount": 500,
+            "balanceAmount": 300
+          },
+          {
+            "date": "2026-12-03",
+            "owedAmount": 300,
+            "paidAmount": 200,
+            "balanceAmount": 100
+          }
+        ]
+      },
+      {
+        "branchId": 1,
+        "branchCode": "BR1",
+        "doctorId": 11,
+        "doctorName": "Dr. Omar Selim",
+        "doctorActive": false,
+        "owedAmount": 0,
+        "paidAmount": 100,
+        "outstandingAmount": 0,
+        "overpaidAmount": 100,
+        "openDateCount": 0,
+        "oldestOpenDate": null,
+        "dates": [
+          {
+            "date": "2026-12-02",
+            "owedAmount": 0,
+            "paidAmount": 100,
+            "balanceAmount": -100
+          }
+        ]
+      },
+      {
+        "branchId": 1,
+        "branchCode": "BR1",
+        "doctorId": 12,
+        "doctorName": "Dr. Salma Hany",
+        "doctorActive": true,
+        "owedAmount": 500,
+        "paidAmount": 500,
+        "outstandingAmount": 0,
+        "overpaidAmount": 0,
+        "openDateCount": 0,
+        "oldestOpenDate": null,
+        "dates": []
+      }
+    ]
+  }
+}

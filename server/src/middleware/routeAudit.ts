@@ -40,6 +40,7 @@ export const NON_BRANCH_API_ROUTES: readonly RouteSignature[] = [
  */
 export const MULTI_BRANCH_MANAGER_API_ROUTES: readonly RouteSignature[] = [
   { method: "GET", path: "/api/reports/revenue" },
+  { method: "GET", path: "/api/reports/payout-balances" },
 ];
 
 export interface RegisteredRoute {

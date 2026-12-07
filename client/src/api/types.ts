@@ -468,3 +468,47 @@ export interface RevenueReportResponse {
   byPatientSource: RevenueReportByPatientSource;
   byDoctor: RevenueReportDoctorRow[];
 }
+
+export type PayoutBalancesReportPeriod = RevenueReportPeriod;
+
+export interface PayoutBalanceAmountTotals {
+  owedAmount: number;
+  paidAmount: number;
+  outstandingAmount: number;
+  overpaidAmount: number;
+}
+
+export type PayoutBalancesReportTotals = PayoutBalanceAmountTotals;
+
+export interface PayoutBalancesReportBranchRow
+  extends PayoutBalanceAmountTotals {
+  branchId: number;
+  branchCode: string;
+  branchName: string;
+}
+
+export interface PayoutBalancesReportDateRow {
+  date: string;
+  owedAmount: number;
+  paidAmount: number;
+  balanceAmount: number;
+}
+
+export interface PayoutBalancesReportDoctorRow
+  extends PayoutBalanceAmountTotals {
+  branchId: number;
+  branchCode: string;
+  doctorId: number;
+  doctorName: string;
+  doctorActive: boolean;
+  openDateCount: number;
+  oldestOpenDate: string | null;
+  dates: PayoutBalancesReportDateRow[];
+}
+
+export interface PayoutBalancesReportResponse {
+  period: PayoutBalancesReportPeriod;
+  totals: PayoutBalancesReportTotals;
+  byBranch: PayoutBalancesReportBranchRow[];
+  byDoctor: PayoutBalancesReportDoctorRow[];
+}

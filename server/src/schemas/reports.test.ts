@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { ZodError } from "zod";
 import {
+  createPayoutBalancesReportQuerySchema,
   createRevenueReportQuerySchema,
   MAX_REVENUE_REPORT_DAYS,
+  type PayoutBalancesReportPeriodDto,
   type RevenueReportPeriodDto,
 } from "./reports.js";
 
@@ -50,6 +52,41 @@ void validBranchPeriod;
 void validAllPeriod;
 void invalidBranchPeriod;
 void invalidAllPeriod;
+
+// Compile-time assertions: inconsistent PayoutBalancesReportPeriodDto combinations must not compile.
+const validPayoutBranchPeriod: PayoutBalancesReportPeriodDto = {
+  fromDate: "2026-12-01",
+  toDate: "2026-12-01",
+  scope: "branch",
+  branchId: 1,
+};
+const validPayoutAllPeriod: PayoutBalancesReportPeriodDto = {
+  fromDate: "2026-12-01",
+  toDate: "2026-12-01",
+  scope: "all",
+  branchId: null,
+};
+
+// @ts-expect-error scope "branch" cannot have branchId: null
+const invalidPayoutBranchPeriod: PayoutBalancesReportPeriodDto = {
+  fromDate: "2026-12-01",
+  toDate: "2026-12-01",
+  scope: "branch",
+  branchId: null,
+};
+
+// @ts-expect-error scope "all" cannot have a numeric branchId
+const invalidPayoutAllPeriod: PayoutBalancesReportPeriodDto = {
+  fromDate: "2026-12-01",
+  toDate: "2026-12-01",
+  scope: "all",
+  branchId: 1,
+};
+
+void validPayoutBranchPeriod;
+void validPayoutAllPeriod;
+void invalidPayoutBranchPeriod;
+void invalidPayoutAllPeriod;
 
 describe("createRevenueReportQuerySchema", () => {
   const todayCairo = "2026-12-07";
@@ -229,5 +266,28 @@ describe("createRevenueReportQuerySchema", () => {
       expect(rawJson).not.toContain("unknownSecretKey");
       expect(rawJson).not.toContain("hiddenValue");
     }
+  });
+
+  it("shares the exact query schema rules for createPayoutBalancesReportQuerySchema", () => {
+    const payoutSchema = createPayoutBalancesReportQuerySchema(todayCairo);
+    expect(
+      payoutSchema.parse({
+        branchId: "3",
+        fromDate: "2026-12-01",
+        toDate: "2026-12-07",
+      }),
+    ).toEqual({
+      scope: "branch",
+      branchId: 3,
+      fromDate: "2026-12-01",
+      toDate: "2026-12-07",
+    });
+
+    const bad = payoutSchema.safeParse({
+      scope: "branch",
+      fromDate: "2026-12-01",
+      toDate: "2026-12-07",
+    });
+    expect(bad.success).toBe(false);
   });
 });
