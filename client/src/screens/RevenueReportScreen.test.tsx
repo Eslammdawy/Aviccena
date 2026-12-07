@@ -509,6 +509,10 @@ describe("RevenueReportScreen and /reports/* routing", () => {
       name: "Revenue, الفرع الرئيسي Downtown, 1 Dec 2026 to 7 Dec 2026 (month to date)",
     });
     expect(branchHeading).toBeInTheDocument();
+    expect(document.title).toBe(
+      "Revenue, الفرع الرئيسي Downtown, 1 Dec 2026 to 7 Dec 2026 (month to date)",
+    );
+    expect(document.title).not.toMatch(/EGP/);
     expect(
       within(branchHeading).getByText("الفرع الرئيسي Downtown"),
     ).toHaveAttribute("dir", "auto");
@@ -516,6 +520,9 @@ describe("RevenueReportScreen and /reports/* routing", () => {
     expect(
       screen.getByTestId("report-live-region"),
     ).toHaveTextContent("Report updated.");
+    expect(
+      screen.getByTestId("report-live-region").textContent,
+    ).not.toMatch(/EGP/);
     expect(
       screen.queryByRole("heading", {
         name: messages.reports.revenue.tables.byBranchHeading,
@@ -576,6 +583,11 @@ describe("RevenueReportScreen and /reports/* routing", () => {
         name: "Revenue, الفرع الرئيسي Downtown, 1 Dec 2026 to 7 Dec 2026",
       }),
     ).toBeInTheDocument();
+    const last7DaysQuery = parseReportQuery(
+      calls.filter((c) => c.url.startsWith("/api/reports/revenue")).at(-1)!.url,
+    );
+    expect(last7DaysQuery.fromDate).toBe("2026-12-01");
+    expect(last7DaysQuery.toDate).toBe("2026-12-07");
 
     await uiUser.click(
       screen.getByRole("button", {
@@ -588,6 +600,11 @@ describe("RevenueReportScreen and /reports/* routing", () => {
         name: "Revenue, الفرع الرئيسي Downtown, 1 Nov 2026 to 30 Nov 2026",
       }),
     ).toBeInTheDocument();
+    const lastMonthQuery = parseReportQuery(
+      calls.filter((c) => c.url.startsWith("/api/reports/revenue")).at(-1)!.url,
+    );
+    expect(lastMonthQuery.fromDate).toBe("2026-11-01");
+    expect(lastMonthQuery.toDate).toBe("2026-11-30");
 
     // Custom matching 1 Dec..7 Dec does NOT show "(month to date)"
     await uiUser.click(
@@ -630,7 +647,28 @@ describe("RevenueReportScreen and /reports/* routing", () => {
       calls.filter((c) => c.url.startsWith("/api/reports/revenue")),
     ).toHaveLength(reportCallsBeforeInvalid);
 
+    // Invalid custom range: From after To -> zero requests
+    fireEvent.change(fromInput, { target: { value: "2026-12-07" } });
+    fireEvent.change(toInput, { target: { value: "2026-12-05" } });
+    expect(
+      await screen.findByRole("alert"),
+    ).toHaveTextContent(messages.reports.revenue.validation.rangeOrderInvalid);
+    expect(
+      calls.filter((c) => c.url.startsWith("/api/reports/revenue")),
+    ).toHaveLength(reportCallsBeforeInvalid);
+
+    // Invalid custom range: > 366 inclusive days -> zero requests
+    fireEvent.change(fromInput, { target: { value: "2025-01-01" } });
+    fireEvent.change(toInput, { target: { value: "2026-12-05" } });
+    expect(
+      await screen.findByRole("alert"),
+    ).toHaveTextContent(messages.reports.revenue.validation.rangeTooLong);
+    expect(
+      calls.filter((c) => c.url.startsWith("/api/reports/revenue")),
+    ).toHaveLength(reportCallsBeforeInvalid);
+
     // Fix custom range -> sends request and removes Out of date badge
+    fireEvent.change(fromInput, { target: { value: "2026-12-01" } });
     fireEvent.change(toInput, { target: { value: "2026-12-05" } });
     expect(
       await screen.findByRole("heading", {
@@ -809,6 +847,21 @@ describe("RevenueReportScreen and /reports/* routing", () => {
       branchTable.querySelectorAll("tbody span.md\\:hidden").length,
     ).toBeGreaterThan(0);
 
+    for (const caption of [
+      messages.reports.revenue.tables.byBranchCaption,
+      messages.reports.revenue.tables.byPaymentMethodCaption,
+      messages.reports.revenue.tables.byPatientSourceCaption,
+      messages.reports.revenue.tables.byDoctorCaption,
+    ]) {
+      const table = screen.getByRole("table", { name: caption });
+      const headerTexts = Array.from(
+        table.querySelectorAll("thead th[scope='col']"),
+      ).map((th) => th.textContent);
+      expect(headerTexts).toContain("Share");
+      expect(headerTexts).toContain("Vezeeta fees");
+      expect(headerTexts).toContain("Doctors' shares");
+    }
+
     for (const method of ["cash", "card", "insurance", "bank_transfer"]) {
       expect(
         screen.getByTestId(`payment-method-row-${method}`),
@@ -890,6 +943,9 @@ describe("RevenueReportScreen and /reports/* routing", () => {
       ),
     ).toBeInTheDocument();
     expect(doctorSection.querySelector("tfoot")).toHaveTextContent("0 EGP");
+    expect(screen.getByTestId("revenue-chart-summary")).toHaveTextContent(
+      messages.reports.revenue.chart.noRevenueSummary,
+    );
   });
 
   it("renders accessible SVG chart with daily/monthly grouping, zero markers, highest outline+label, keyboard roving tabindex, live readout, and 'View as table' toggle", async () => {
@@ -913,6 +969,7 @@ describe("RevenueReportScreen and /reports/* routing", () => {
         const days = buildDayRows(q.fromDate!, q.toDate!, (_, idx) => {
           if (idx === 0) return makeBreakdown(1, 500, 150, 0, 350);
           if (idx === 2) return makeBreakdown(2, 1200, 300, 50, 850);
+          if (idx === 4) return makeBreakdown(2, 1200, 300, 50, 850);
           return makeBreakdown(0, 0, 0, 0, 0);
         });
         return jsonResponse(
@@ -946,9 +1003,9 @@ describe("RevenueReportScreen and /reports/* routing", () => {
     expect(chartGroup).toHaveAttribute("dir", "ltr");
     expect(chartGroup.querySelector("[role='img']")).toBeNull();
 
-    // Text summary shows total and highest day
+    // Text summary shows total and highest day (earliest day on ties)
     const chartSummary = screen.getByTestId("revenue-chart-summary");
-    expect(chartSummary).toHaveTextContent("Total revenue: 1,700 EGP.");
+    expect(chartSummary).toHaveTextContent("Total revenue: 2,900 EGP.");
     expect(chartSummary).toHaveTextContent(
       "Highest day: 3 Dec 2026 (1,200 EGP).",
     );
@@ -974,10 +1031,10 @@ describe("RevenueReportScreen and /reports/* routing", () => {
       bars[0]!.focus();
     });
     expect(screen.getByTestId("chart-readout")).toHaveTextContent(
-      "1 Dec 2026: 500 EGP, 1 bill, 29.4% of total",
+      "1 Dec 2026: 500 EGP, 1 bill, 17.2% of total",
     );
     expect(screen.getByTestId("chart-live-region")).toHaveTextContent(
-      "1 Dec 2026: 500 EGP, 1 bill, 29.4% of total",
+      "1 Dec 2026: 500 EGP, 1 bill, 17.2% of total",
     );
 
     fireEvent.keyDown(bars[0]!, { key: "ArrowRight" });
@@ -1013,7 +1070,7 @@ describe("RevenueReportScreen and /reports/* routing", () => {
       }),
     ).toBeInTheDocument();
     expect(screen.getByTestId("revenue-chart-summary")).toHaveTextContent(
-      "Highest month: Nov 2026 (1,700 EGP).",
+      "Highest month: Nov 2026 (2,900 EGP).",
     );
     expect(screen.getByTestId("revenue-chart-summary")).toHaveTextContent(
       "Highest day: 3 Nov 2026 (1,200 EGP).",
@@ -1031,9 +1088,14 @@ describe("RevenueReportScreen and /reports/* routing", () => {
     const chartTable = screen.getByRole("table", {
       name: messages.reports.revenue.chart.tableCaptionMonth,
     });
+    const chartTableHeaders = Array.from(
+      chartTable.querySelectorAll("thead th[scope='col']"),
+    ).map((th) => th.textContent);
+    expect(chartTableHeaders).toContain("Vezeeta fees");
+    expect(chartTableHeaders).toContain("Doctors' shares");
     expect(within(chartTable).getByText("Nov 2026")).toBeInTheDocument();
     expect(within(chartTable).getByText("Dec 2026")).toBeInTheDocument();
-    expect(chartTable.querySelector("tfoot")).toHaveTextContent("1,700 EGP");
+    expect(chartTable.querySelector("tfoot")).toHaveTextContent("2,900 EGP");
   });
 
   it("handles late responses, dimmed Updating state, failed loads with Retry, 403 MANAGER_ONLY (demoted vs still-manager), 404 deleted branch, failed branch list, navigation persistence, and Cairo rollover", async () => {
@@ -1159,6 +1221,9 @@ describe("RevenueReportScreen and /reports/* routing", () => {
     expect(screen.getByTestId("revenue-report-content")).toHaveAttribute(
       "aria-busy",
       "true",
+    );
+    expect(screen.getByTestId("revenue-report-content")).toHaveClass(
+      "opacity-60",
     );
     expect(
       screen.getByText(messages.reports.revenue.states.updating),

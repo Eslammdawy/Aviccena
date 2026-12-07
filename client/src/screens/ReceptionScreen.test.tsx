@@ -1378,4 +1378,67 @@ describe("ReceptionScreen inside WorkspaceShell", () => {
     expect(screen.queryByText("Branch2 Patient")).not.toBeInTheDocument();
     expect(setItemSpy).not.toHaveBeenCalled();
   });
+
+  it("clears reception schedule and booking draft on 401 UNAUTHENTICATED", async () => {
+    const user = userEvent.setup();
+    const b1 = makeBranch(1, "BR1", "Downtown");
+    const manager = makeUser({
+      role: "manager",
+      defaultBranchId: 1,
+      branches: [b1],
+    });
+    const b1Res = makeReservation({
+      id: 10,
+      reference: "BR1-2026-0010",
+      patientName: "Session Expiry Patient",
+      phone: "01077778888",
+    });
+
+    let trigger401 = false;
+    installFetchMock(async (call) => {
+      if (call.url === "/api/auth/me") {
+        return jsonResponse(200, { user: manager });
+      }
+      if (call.url === "/api/branches") {
+        return jsonResponse(200, { branches: [b1], defaultBranchId: 1 });
+      }
+      if (call.url.startsWith("/api/doctors")) {
+        return jsonResponse(200, { doctors: [makeDoctor()] });
+      }
+      if (call.url.startsWith("/api/reservations")) {
+        if (trigger401) {
+          return jsonResponse(401, {
+            error: { code: "UNAUTHENTICATED", message: "Expired" },
+          });
+        }
+        return jsonResponse(200, { reservations: [b1Res] });
+      }
+      return jsonResponse(200, { status: "ok", database: "connected" });
+    });
+
+    renderAppAt(["/"]);
+
+    expect(
+      await screen.findByText("Session Expiry Patient"),
+    ).toBeInTheDocument();
+    const patientInput = screen.getByLabelText(
+      messages.reception.fields.patientName,
+    ) as HTMLInputElement;
+    await user.type(patientInput, "Unsaved Reception Draft");
+
+    trigger401 = true;
+    await user.click(
+      screen.getByRole("button", { name: messages.reception.buttons.previousDay }),
+    );
+
+    expect(
+      await screen.findByRole("heading", { name: messages.login.title }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText("Session Expiry Patient"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByDisplayValue("Unsaved Reception Draft"),
+    ).not.toBeInTheDocument();
+  });
 });

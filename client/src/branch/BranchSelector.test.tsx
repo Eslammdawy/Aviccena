@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
@@ -418,6 +418,130 @@ describe("BranchSelector and branch-scoped workspace isolation", () => {
     );
     expect(
       screen.queryByText(messages.notices.branchAccessUpdated),
+    ).not.toBeInTheDocument();
+  });
+
+  it("does not clear workspace state or trigger cleanup when the same branch is re-selected", async () => {
+    const user = userEvent.setup();
+    const onCleanup = vi.fn();
+    const b1 = makeBranch(1, "BR1", "Downtown");
+    const b2 = makeBranch(2, "BR2", "Westbay");
+    const manager = makeUser({
+      role: "manager",
+      defaultBranchId: 1,
+      branches: [b1, b2],
+    });
+
+    installFetchMock(async (call) => {
+      if (call.url === "/api/auth/me") {
+        return jsonResponse(200, { user: manager });
+      }
+      if (call.url === "/api/branches") {
+        return jsonResponse(200, { branches: [b1, b2], defaultBranchId: 1 });
+      }
+      return jsonResponse(200, { status: "ok", database: "connected" });
+    });
+
+    renderWorkspace(onCleanup);
+
+    const noteInput = await screen.findByLabelText("Patient note");
+    await user.type(noteInput, "Keep same branch note");
+
+    const select = screen.getByLabelText(
+      messages.branchSelector.label,
+    ) as HTMLSelectElement;
+    expect(select.value).toBe("1");
+
+    await user.selectOptions(select, "1");
+    fireEvent.change(select, { target: { value: "1" } });
+
+    expect(onCleanup).not.toHaveBeenCalled();
+    expect(screen.getByTestId("stored-patient-note")).toHaveTextContent(
+      "Keep same branch note",
+    );
+  });
+
+  it("clears previous user state when a branchless manager signs in and selects a branch for the first time", async () => {
+    const user = userEvent.setup();
+    const b1 = makeBranch(1, "BR1", "Downtown");
+    const b2 = makeBranch(2, "BR2", "Westbay");
+
+    let activeUser: ReturnType<typeof makeUser> | null = makeUser({
+      id: 10,
+      username: "userA",
+      role: "receptionist",
+      defaultBranchId: 1,
+      branches: [b1],
+    });
+
+    installFetchMock(async (call) => {
+      if (call.url === "/api/auth/me") {
+        if (!activeUser) {
+          return jsonResponse(401, {
+            error: { code: "UNAUTHENTICATED", message: "Auth required" },
+          });
+        }
+        return jsonResponse(200, { user: activeUser });
+      }
+      if (call.url === "/api/branches") {
+        return jsonResponse(200, {
+          branches: activeUser?.branches ?? [],
+          defaultBranchId: activeUser?.defaultBranchId ?? null,
+        });
+      }
+      if (call.url === "/api/auth/logout") {
+        activeUser = null;
+        return jsonResponse(200, { ok: true });
+      }
+      if (call.url === "/api/auth/login") {
+        activeUser = makeUser({
+          id: 20,
+          username: "mgrB",
+          role: "manager",
+          defaultBranchId: null,
+          branches: [b1, b2],
+        });
+        return jsonResponse(200, { user: activeUser });
+      }
+      return jsonResponse(200, { status: "ok", database: "connected" });
+    });
+
+    renderWorkspace();
+
+    const noteInput = await screen.findByLabelText("Patient note");
+    await user.type(noteInput, "User A private note");
+
+    await user.click(
+      screen.getByRole("button", { name: messages.shell.logoutButton }),
+    );
+    await screen.findByRole("heading", { name: messages.login.title });
+
+    await user.type(
+      screen.getByLabelText(messages.login.usernameLabel),
+      "mgrB",
+    );
+    await user.type(
+      screen.getByLabelText(messages.login.passwordLabel),
+      "StrongPass123",
+    );
+    await user.click(screen.getByRole("button", { name: messages.login.submit }));
+
+    expect(
+      await screen.findByText(messages.shell.selectBranchPrompt),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText("User A private note"),
+    ).not.toBeInTheDocument();
+
+    const select = screen.getByLabelText(messages.branchSelector.label);
+    await user.selectOptions(select, "1");
+
+    expect(await screen.findByTestId("workspace-ids")).toHaveTextContent(
+      "user:20-branch:1",
+    );
+    expect(screen.getByTestId("stored-patient-note")).toHaveTextContent("");
+    expect(
+      screen.queryByText("User A private note"),
     ).not.toBeInTheDocument();
   });
 });
