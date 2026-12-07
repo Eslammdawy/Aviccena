@@ -59,6 +59,7 @@ export function WorkspaceShell({ children }: { children?: ReactNode }) {
     selectedBranch,
     isLoading: branchesLoading,
     loadError: branchesLoadError,
+    branchChangeEpoch,
     branchNotice,
     refreshBranches,
     clearBranchNotice,
@@ -68,6 +69,7 @@ export function WorkspaceShell({ children }: { children?: ReactNode }) {
   const receptionRouteMatch = useMatch({ path: "/", end: true });
   const billingRouteMatch = useMatch("/billing");
   const payoutsRouteMatch = useMatch("/payouts");
+  const reportsRouteMatch = useMatch("/reports/*");
   const usersRouteMatch = useMatch("/users");
 
   if (!user) {
@@ -75,7 +77,9 @@ export function WorkspaceShell({ children }: { children?: ReactNode }) {
   }
 
   const isManager = user.role === "manager";
-  const isBranchExemptRoute = usersRouteMatch !== null && isManager;
+  const isReportsRoute = reportsRouteMatch !== null && isManager;
+  const isBranchExemptRoute =
+    (usersRouteMatch !== null || reportsRouteMatch !== null) && isManager;
 
   const handleLogout = async (): Promise<void> => {
     if (isLoggingOut) {
@@ -94,9 +98,15 @@ export function WorkspaceShell({ children }: { children?: ReactNode }) {
       <header className="border-b border-slate-200 bg-white">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4 px-6 py-4">
           <div className="flex flex-wrap items-center gap-4">
-            <h1 className="text-base font-semibold text-slate-900">
-              {messages.app.name}
-            </h1>
+            {isReportsRoute ? (
+              <span className="text-base font-semibold text-slate-900">
+                {messages.app.name}
+              </span>
+            ) : (
+              <h1 className="text-base font-semibold text-slate-900">
+                {messages.app.name}
+              </h1>
+            )}
             {selectedBranch ? (
               <div className="flex items-center gap-1.5 text-sm">
                 <span className="text-xs text-slate-500">
@@ -152,6 +162,19 @@ export function WorkspaceShell({ children }: { children?: ReactNode }) {
               >
                 {messages.shell.payoutsNavLink}
               </Link>
+              {isManager ? (
+                <Link
+                  to="/reports/revenue"
+                  aria-current={reportsRouteMatch !== null ? "page" : undefined}
+                  className={
+                    reportsRouteMatch !== null
+                      ? "rounded-lg border-2 border-teal-700 bg-teal-50 px-3 py-1.5 text-xs font-semibold text-teal-950 underline decoration-2 underline-offset-4"
+                      : "rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  }
+                >
+                  {messages.shell.reportsNavLink}
+                </Link>
+              ) : null}
               {isManager ? (
                 <Link
                   to="/users"
@@ -235,73 +258,86 @@ export function WorkspaceShell({ children }: { children?: ReactNode }) {
           </div>
         ) : null}
 
-        {workspaceNotice === "password_changed" ? (
+        {workspaceNotice === "password_changed" ||
+        workspaceNotice === "manager_access_removed" ? (
           <div
             role="status"
             aria-live="polite"
-            className="flex items-center justify-between gap-3 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-900 text-start"
+            className={
+              workspaceNotice === "password_changed"
+                ? "flex items-center justify-between gap-3 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-900 text-start"
+                : "flex items-center justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900 text-start"
+            }
           >
-            <span>{messages.notices.passwordChanged}</span>
+            <span>
+              {workspaceNotice === "password_changed"
+                ? messages.notices.passwordChanged
+                : messages.notices.managerAccessRemoved}
+            </span>
             <button
               type="button"
               onClick={clearWorkspaceNotice}
-              className="shrink-0 rounded-md border border-emerald-300 bg-white px-2.5 py-1 text-xs font-medium text-emerald-900 hover:bg-emerald-100"
+              className={
+                workspaceNotice === "password_changed"
+                  ? "shrink-0 rounded-md border border-emerald-300 bg-white px-2.5 py-1 text-xs font-medium text-emerald-900 hover:bg-emerald-100"
+                  : "shrink-0 rounded-md border border-amber-300 bg-white px-2.5 py-1 text-xs font-medium text-amber-900 hover:bg-amber-100"
+              }
             >
               {messages.app.dismiss}
             </button>
           </div>
         ) : null}
 
-        {isBranchExemptRoute ? (
-          children ?? <Outlet />
-        ) : branchesLoadError ? (
-          <div
-            role="alert"
-            className="flex items-center justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-900 text-start"
-          >
-            <span>
-              {messages.shell.branchesLoadError}{" "}
-              {mapApiErrorToMessage(branchesLoadError)}
-            </span>
-            <button
-              type="button"
-              onClick={() => void refreshBranches()}
-              className="shrink-0 rounded-lg border border-rose-300 bg-white px-3 py-1.5 text-xs font-medium text-rose-900 hover:bg-rose-100"
+        <WorkspaceDataProvider
+          key={`${user.id}:${sessionEpoch}:${branchChangeEpoch}`}
+          userId={user.id}
+          branchId={selectedBranch?.id ?? null}
+        >
+          {isBranchExemptRoute ? (
+            children ?? <Outlet />
+          ) : branchesLoadError ? (
+            <div
+              role="alert"
+              className="flex items-center justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-900 text-start"
             >
-              {messages.app.retry}
-            </button>
-          </div>
-        ) : branchesLoading && branches.length === 0 ? (
-          <section className="rounded-xl border border-slate-200 bg-white p-6 text-sm text-slate-600 shadow-xs text-start">
-            {messages.shell.loadingBranches}
-          </section>
-        ) : branches.length === 0 ? (
-          <section className="rounded-xl border border-amber-200 bg-amber-50 p-6 shadow-xs text-start">
-            <h2 className="text-base font-semibold text-amber-950">
-              {messages.shell.noBranchesTitle}
-            </h2>
-            <p className="mt-1 text-sm text-amber-900">
-              {messages.shell.noBranchesMessage}
-            </p>
-          </section>
-        ) : !selectedBranch ? (
-          <section className="rounded-xl border border-slate-200 bg-white p-6 shadow-xs text-start">
-            <h2 className="text-base font-semibold text-slate-900">
-              {messages.shell.selectBranchHeading}
-            </h2>
-            <p className="mt-1 text-sm text-slate-600">
-              {messages.shell.selectBranchPrompt}
-            </p>
-          </section>
-        ) : (
-          <WorkspaceDataProvider
-            key={`${user.id}:${sessionEpoch}:${selectedBranch.id}`}
-            userId={user.id}
-            branchId={selectedBranch.id}
-          >
-            {children ?? <Outlet />}
-          </WorkspaceDataProvider>
-        )}
+              <span>
+                {messages.shell.branchesLoadError}{" "}
+                {mapApiErrorToMessage(branchesLoadError)}
+              </span>
+              <button
+                type="button"
+                onClick={() => void refreshBranches()}
+                className="shrink-0 rounded-lg border border-rose-300 bg-white px-3 py-1.5 text-xs font-medium text-rose-900 hover:bg-rose-100"
+              >
+                {messages.app.retry}
+              </button>
+            </div>
+          ) : branchesLoading && branches.length === 0 ? (
+            <section className="rounded-xl border border-slate-200 bg-white p-6 text-sm text-slate-600 shadow-xs text-start">
+              {messages.shell.loadingBranches}
+            </section>
+          ) : branches.length === 0 ? (
+            <section className="rounded-xl border border-amber-200 bg-amber-50 p-6 shadow-xs text-start">
+              <h2 className="text-base font-semibold text-amber-950">
+                {messages.shell.noBranchesTitle}
+              </h2>
+              <p className="mt-1 text-sm text-amber-900">
+                {messages.shell.noBranchesMessage}
+              </p>
+            </section>
+          ) : !selectedBranch ? (
+            <section className="rounded-xl border border-slate-200 bg-white p-6 shadow-xs text-start">
+              <h2 className="text-base font-semibold text-slate-900">
+                {messages.shell.selectBranchHeading}
+              </h2>
+              <p className="mt-1 text-sm text-slate-600">
+                {messages.shell.selectBranchPrompt}
+              </p>
+            </section>
+          ) : (
+            children ?? <Outlet />
+          )}
+        </WorkspaceDataProvider>
       </main>
     </div>
   );

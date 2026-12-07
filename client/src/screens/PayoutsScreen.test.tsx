@@ -256,6 +256,7 @@ describe("Doctor payouts screen (/payouts)", () => {
       messages.shell.receptionNavLink,
       messages.shell.billingNavLink,
       messages.shell.payoutsNavLink,
+      messages.shell.reportsNavLink,
       messages.shell.usersNavLink,
     ]);
     expect(

@@ -31,7 +31,7 @@ export const SESSION_POLL_INTERVAL_MS = 60_000;
 
 export type AuthStatus = "loading" | "authenticated" | "unauthenticated";
 export type LoginNotice = "session_ended" | "logged_out" | null;
-export type WorkspaceNotice = "password_changed" | null;
+export type WorkspaceNotice = "password_changed" | "manager_access_removed" | null;
 
 interface AuthState {
   status: AuthStatus;
@@ -52,8 +52,9 @@ export interface AuthContextValue extends AuthState {
     updatedUser: AuthenticatedUser,
   ) => Promise<void>;
   retryStartupCheck: () => Promise<void>;
-  checkSessionNow: () => Promise<void>;
+  checkSessionNow: () => Promise<AuthenticatedUser | null>;
   clearLoginNotice: () => void;
+  setWorkspaceNotice: (notice: WorkspaceNotice) => void;
   clearWorkspaceNotice: () => void;
   registerBranchForbiddenHandler: (
     handler: ((branchId?: number) => void) | null,
@@ -131,7 +132,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   userRef.current = state.user;
   sessionEpochRef.current = state.sessionEpoch;
 
-  const sessionCheckInFlightRef = useRef<Promise<void> | null>(null);
+  const sessionCheckInFlightRef = useRef<Promise<AuthenticatedUser | null> | null>(null);
   const branchForbiddenHandlerRef = useRef<((branchId?: number) => void) | null>(
     null,
   );
@@ -313,9 +314,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     await runStartupCheck();
   }, [runStartupCheck]);
 
-  const runSessionCheck = useCallback(async (): Promise<void> => {
+  const runSessionCheck = useCallback(async (): Promise<AuthenticatedUser | null> => {
     if (statusRef.current !== "authenticated") {
-      return;
+      return null;
     }
 
     if (sessionCheckInFlightRef.current) {
@@ -324,7 +325,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     const checkEpoch = sessionEpochRef.current;
 
-    const promise = (async () => {
+    const promise = (async (): Promise<AuthenticatedUser | null> => {
       try {
         const freshUser = await getCurrentUser();
         if (
@@ -332,7 +333,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           statusRef.current !== "authenticated" ||
           sessionEpochRef.current !== checkEpoch
         ) {
-          return;
+          return null;
         }
 
         const prevUser = userRef.current;
@@ -355,22 +356,24 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (freshUser.mustChangePassword) {
           navigate("/change-password", { replace: true });
         }
+
+        return freshUser;
       } catch (err) {
         if (
           !isMountedRef.current ||
           statusRef.current !== "authenticated" ||
           sessionEpochRef.current !== checkEpoch
         ) {
-          return;
+          return null;
         }
 
         if (err instanceof ApiError && err.isAborted) {
-          return;
+          return null;
         }
 
         // 401 is handled reactively in api/client.ts via onUnauthorized.
         if (err instanceof ApiError && err.status === 401) {
-          return;
+          return null;
         }
 
         if (
@@ -382,6 +385,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             connectionLost: true,
           }));
         }
+
+        return null;
       }
     })().finally(() => {
       if (sessionCheckInFlightRef.current === promise) {
@@ -510,6 +515,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     );
   }, []);
 
+  const setWorkspaceNotice = useCallback((notice: WorkspaceNotice) => {
+    setState((prev) =>
+      prev.workspaceNotice === notice
+        ? prev
+        : { ...prev, workspaceNotice: notice },
+    );
+  }, []);
+
   const clearWorkspaceNotice = useCallback(() => {
     setState((prev) =>
       prev.workspaceNotice === null
@@ -534,6 +547,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       retryStartupCheck,
       checkSessionNow: runSessionCheck,
       clearLoginNotice,
+      setWorkspaceNotice,
       clearWorkspaceNotice,
       registerBranchForbiddenHandler,
     }),
@@ -546,6 +560,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       registerBranchForbiddenHandler,
       retryStartupCheck,
       runSessionCheck,
+      setWorkspaceNotice,
       state,
     ],
   );

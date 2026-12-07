@@ -8,6 +8,7 @@ import { ChangePasswordScreen } from "../screens/ChangePasswordScreen";
 import { LoginScreen } from "../screens/LoginScreen";
 import { PayoutsScreen } from "../screens/PayoutsScreen";
 import { ReceptionScreen } from "../screens/ReceptionScreen";
+import { RevenueReportScreen } from "../screens/RevenueReportScreen";
 import { UsersScreen } from "../screens/UsersScreen";
 import { WorkspaceShell } from "../screens/WorkspaceShell";
 
@@ -169,6 +170,30 @@ export function AppRoutes({ workspaceHome }: AppRoutesProps) {
         <Route index element={workspaceHome ?? <ReceptionScreen />} />
         <Route path="billing" element={<BillingScreen />} />
         <Route path="payouts" element={<PayoutsScreen />} />
+        <Route
+          path="reports"
+          element={
+            <ManagerOnlyRoute>
+              <Navigate to="/reports/revenue" replace />
+            </ManagerOnlyRoute>
+          }
+        />
+        <Route
+          path="reports/revenue"
+          element={
+            <ManagerOnlyRoute>
+              <RevenueReportScreen />
+            </ManagerOnlyRoute>
+          }
+        />
+        <Route
+          path="reports/*"
+          element={
+            <ManagerOnlyRoute>
+              <Navigate to="/reports/revenue" replace />
+            </ManagerOnlyRoute>
+          }
+        />
         <Route
           path="users"
           element={

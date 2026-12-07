@@ -605,6 +605,121 @@ describe("RTL readiness, mixed Arabic/English display, and static client safety 
     ).toHaveAttribute("dir", "auto");
   });
 
+  it("renders RevenueReportScreen cleanly in dir='rtl' with dir='auto' Arabic names and dir='ltr' numbers, dates, and chart", async () => {
+    applyDocumentLocale("ar");
+    expect(document.documentElement.dir).toBe("rtl");
+    const today = getCairoTodayDate();
+
+    const b1 = makeBranch(1, "BR1", "الفرع الرئيسي Downtown");
+    const manager = makeUser({
+      id: 1,
+      role: "manager",
+      fullName: "د. سارة Ahmed",
+      defaultBranchId: null,
+      branches: [b1],
+    });
+
+    installFetchMock(async (call) => {
+      if (call.url === "/api/auth/me") {
+        return jsonResponse(200, { user: manager });
+      }
+      if (call.url === "/api/branches") {
+        return jsonResponse(200, { branches: [b1], defaultBranchId: null });
+      }
+      if (call.url.startsWith("/api/reports/revenue")) {
+        return jsonResponse(200, {
+          period: {
+            fromDate: today,
+            toDate: today,
+            scope: "all",
+            branchId: null,
+          },
+          totals: {
+            billCount: 1,
+            totalAmount: 1500,
+            clinicAmount: 450,
+            platformAmount: 0,
+            doctorAmount: 1050,
+            voidedCount: 0,
+            voidedAmount: 0,
+          },
+          byBranch: [
+            {
+              branchId: 1,
+              branchCode: "BR1",
+              branchName: "الفرع الرئيسي Downtown",
+              billCount: 1,
+              totalAmount: 1500,
+              clinicAmount: 450,
+              platformAmount: 0,
+              doctorAmount: 1050,
+            },
+          ],
+          byDay: [
+            {
+              date: today,
+              billCount: 1,
+              totalAmount: 1500,
+              clinicAmount: 450,
+              platformAmount: 0,
+              doctorAmount: 1050,
+            },
+          ],
+          byPaymentMethod: {
+            cash: { billCount: 1, totalAmount: 1500, clinicAmount: 450, platformAmount: 0, doctorAmount: 1050 },
+            card: { billCount: 0, totalAmount: 0, clinicAmount: 0, platformAmount: 0, doctorAmount: 0 },
+            insurance: { billCount: 0, totalAmount: 0, clinicAmount: 0, platformAmount: 0, doctorAmount: 0 },
+            bank_transfer: { billCount: 0, totalAmount: 0, clinicAmount: 0, platformAmount: 0, doctorAmount: 0 },
+          },
+          byPatientSource: {
+            doctor_referral: { billCount: 0, totalAmount: 0, clinicAmount: 0, platformAmount: 0, doctorAmount: 0 },
+            clinic: { billCount: 1, totalAmount: 1500, clinicAmount: 450, platformAmount: 0, doctorAmount: 1050 },
+            vezeeta: { billCount: 0, totalAmount: 0, clinicAmount: 0, platformAmount: 0, doctorAmount: 0 },
+          },
+          byDoctor: [
+            {
+              branchId: 1,
+              branchCode: "BR1",
+              doctorId: 10,
+              doctorName: "د. سارة Ahmed",
+              doctorActive: true,
+              billCount: 1,
+              totalAmount: 1500,
+              clinicAmount: 450,
+              platformAmount: 0,
+              doctorAmount: 1050,
+            },
+          ],
+        });
+      }
+      return jsonResponse(200, { status: "ok", database: "connected" });
+    });
+
+    render(
+      <MemoryRouter initialEntries={["/reports/revenue"]}>
+        <AppShell />
+      </MemoryRouter>,
+    );
+
+    expect(
+      await screen.findByTestId("summary-total-revenue"),
+    ).toHaveAttribute("dir", "ltr");
+    expect(screen.getByTestId("revenue-chart-group")).toHaveAttribute(
+      "dir",
+      "ltr",
+    );
+    const branchRow = screen.getByTestId("branch-row-1");
+    expect(within(branchRow).getByText("الفرع الرئيسي Downtown")).toHaveAttribute(
+      "dir",
+      "auto",
+    );
+    const doctorRow = screen.getByTestId("doctor-row-1-10");
+    expect(within(doctorRow).getByText("د. سارة Ahmed")).toHaveAttribute(
+      "dir",
+      "auto",
+    );
+  });
+
   it("contains zero forbidden physical-direction Tailwind classes, test imports, or browser storage calls in production client code", () => {
     const prodFiles = collectProductionSourceFiles(CLIENT_SRC_DIR);
     expect(prodFiles.length).toBeGreaterThan(5);

@@ -27,6 +27,7 @@ export interface BranchContextValue {
   isLoading: boolean;
   loadError: ApiError | null;
   branchEpoch: number;
+  branchChangeEpoch: number;
   branchNotice: BranchNotice;
   selectBranch: (branchId: number) => void;
   refreshBranches: () => Promise<void>;
@@ -94,15 +95,19 @@ export function BranchProvider({ children }: { children: ReactNode }) {
   const [isLoading, setIsLoading] = useState(false);
   const [loadError, setLoadError] = useState<ApiError | null>(null);
   const [branchEpoch, setBranchEpoch] = useState(0);
+  const [branchChangeEpoch, setBranchChangeEpoch] = useState(0);
   const [branchNotice, setBranchNotice] = useState<BranchNotice>(null);
 
   const selectedBranchIdRef = useRef<number | null>(selectedBranchId);
   const branchEpochRef = useRef<number>(branchEpoch);
+  const branchChangeEpochRef = useRef<number>(branchChangeEpoch);
+  const forbiddenFromBranchIdRef = useRef<number | null>(null);
   const sessionEpochRef = useRef<number>(sessionEpoch);
   const statusRef = useRef(status);
 
   selectedBranchIdRef.current = selectedBranchId;
   branchEpochRef.current = branchEpoch;
+  branchChangeEpochRef.current = branchChangeEpoch;
   sessionEpochRef.current = sessionEpoch;
   statusRef.current = status;
 
@@ -155,10 +160,25 @@ export function BranchProvider({ children }: { children: ReactNode }) {
           prevSelected !== null &&
           !response.branches.some((branch) => branch.id === prevSelected);
 
+        const effectivePrevBranchId = options.resetSelection
+          ? forbiddenFromBranchIdRef.current
+          : prevSelected;
+        if (options.resetSelection) {
+          forbiddenFromBranchIdRef.current = null;
+        }
+
         if (options.resetSelection || prevBranchRemoved || nextSelected !== prevSelected) {
           abortBranchScopedRequests();
           branchEpochRef.current += 1;
           setBranchEpoch(branchEpochRef.current);
+        }
+
+        if (
+          prevBranchRemoved ||
+          (effectivePrevBranchId !== null && nextSelected !== effectivePrevBranchId)
+        ) {
+          branchChangeEpochRef.current += 1;
+          setBranchChangeEpoch(branchChangeEpochRef.current);
         }
 
         selectedBranchIdRef.current = nextSelected;
@@ -207,6 +227,7 @@ export function BranchProvider({ children }: { children: ReactNode }) {
     ) {
       selectedBranchIdRef.current = null;
       branchEpochRef.current += 1;
+      branchChangeEpochRef.current += 1;
       setBranches([]);
       setDefaultBranchId(null);
       setSelectedBranchId(null);
@@ -214,6 +235,7 @@ export function BranchProvider({ children }: { children: ReactNode }) {
       setLoadError(null);
       setBranchNotice(null);
       setBranchEpoch(branchEpochRef.current);
+      setBranchChangeEpoch(branchChangeEpochRef.current);
       return;
     }
 
@@ -234,6 +256,7 @@ export function BranchProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     registerBranchForbiddenHandler(() => {
+      forbiddenFromBranchIdRef.current = selectedBranchIdRef.current;
       abortBranchScopedRequests();
       branchEpochRef.current += 1;
       setBranchEpoch(branchEpochRef.current);
@@ -263,9 +286,11 @@ export function BranchProvider({ children }: { children: ReactNode }) {
 
       abortBranchScopedRequests();
       branchEpochRef.current += 1;
+      branchChangeEpochRef.current += 1;
       selectedBranchIdRef.current = nextBranchId;
 
       setBranchEpoch(branchEpochRef.current);
+      setBranchChangeEpoch(branchChangeEpochRef.current);
       setSelectedBranchId(nextBranchId);
       setBranchNotice(null);
     },
@@ -320,6 +345,7 @@ export function BranchProvider({ children }: { children: ReactNode }) {
       isLoading,
       loadError,
       branchEpoch,
+      branchChangeEpoch,
       branchNotice,
       selectBranch,
       refreshBranches,
@@ -328,6 +354,7 @@ export function BranchProvider({ children }: { children: ReactNode }) {
     }),
     [
       branchEpoch,
+      branchChangeEpoch,
       branchNotice,
       branches,
       clearBranchNotice,

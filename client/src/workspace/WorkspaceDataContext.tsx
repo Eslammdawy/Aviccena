@@ -22,9 +22,9 @@ import { useBranch, type ScopedRequestResult } from "../branch/BranchContext";
  * unmounts, aborts in-flight requests, runs cleanup callbacks, and drops all
  * in-memory state immediately whenever the user, session, or branch changes.
  */
-export interface WorkspaceDataContextValue {
+export interface WorkspaceDataContextBaseValue {
   userId: number;
-  branchId: number;
+  branchId: number | null;
   getSlice: <T>(key: string, fallback: T) => T;
   setSlice: <T>(key: string, updater: T | ((prev: T) => T), fallback: T) => void;
   clearSlice: (key: string) => void;
@@ -35,13 +35,17 @@ export interface WorkspaceDataContextValue {
   ) => Promise<ScopedRequestResult<T>>;
 }
 
-const WorkspaceDataContext = createContext<WorkspaceDataContextValue | null>(
+export interface WorkspaceDataContextValue extends WorkspaceDataContextBaseValue {
+  branchId: number;
+}
+
+const WorkspaceDataContext = createContext<WorkspaceDataContextBaseValue | null>(
   null,
 );
 
 export interface WorkspaceDataProviderProps {
   userId: number;
-  branchId: number;
+  branchId: number | null;
   children: ReactNode;
 }
 
@@ -68,7 +72,7 @@ export function WorkspaceDataProvider({
       }
       setSlices(new Map());
     };
-  }, [userId, branchId]);
+  }, []);
 
   const getSlice = useCallback(
     <T,>(key: string, fallback: T): T => {
@@ -127,6 +131,21 @@ export function WorkspaceDataProvider({
         return { ok: false, stale: true };
       }
 
+      if (branchId === null) {
+        try {
+          const result = await requestFn(providerSignal);
+          if (providerSignal.aborted) {
+            return { ok: false, stale: true };
+          }
+          return { ok: true, data: result };
+        } catch (err) {
+          if (providerSignal.aborted) {
+            return { ok: false, stale: true };
+          }
+          throw err;
+        }
+      }
+
       return await executeBranchScopedRequest(branchId, async (branchSignal) => {
         const combinedController = new AbortController();
         const abortCombined = (): void => {
@@ -155,7 +174,7 @@ export function WorkspaceDataProvider({
     [branchId, executeBranchScopedRequest],
   );
 
-  const value = useMemo<WorkspaceDataContextValue>(
+  const value = useMemo<WorkspaceDataContextBaseValue>(
     () => ({
       userId,
       branchId,
@@ -185,21 +204,34 @@ export function WorkspaceDataProvider({
   );
 }
 
-export function useWorkspaceData(): WorkspaceDataContextValue {
+export function useWorkspaceContext(): WorkspaceDataContextBaseValue {
   const ctx = useContext(WorkspaceDataContext);
   if (!ctx) {
     throw new Error(
-      "useWorkspaceData must be used inside WorkspaceDataProvider",
+      "useWorkspaceContext must be used inside WorkspaceDataProvider",
     );
   }
   return ctx;
+}
+
+export function useWorkspaceData(): WorkspaceDataContextValue {
+  const ctx = useWorkspaceContext();
+  if (ctx.branchId === null) {
+    throw new Error(
+      "useWorkspaceData requires a selected branch",
+    );
+  }
+  return {
+    ...ctx,
+    branchId: ctx.branchId,
+  };
 }
 
 export function useWorkspaceSlice<T>(
   key: string,
   initialValue: T,
 ): readonly [T, (updater: T | ((prev: T) => T)) => void, () => void] {
-  const { getSlice, setSlice, clearSlice } = useWorkspaceData();
+  const { getSlice, setSlice, clearSlice } = useWorkspaceContext();
   const value = getSlice(key, initialValue);
 
   const updateValue = useCallback(

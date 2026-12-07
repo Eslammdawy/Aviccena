@@ -127,6 +127,10 @@ const VALIDATION_MESSAGE_MAP: Readonly<Record<string, string>> = {
   "Date cannot be in the future": "Date cannot be in the future.",
   "fromDate cannot be after toDate": "Start date cannot be after end date.",
   "Date range cannot exceed 31 days": "Date range cannot exceed 31 days.",
+  "Date range cannot exceed 366 days": "Date range cannot exceed 366 days.",
+  'Provide either branchId or scope="all"': "Select a valid report scope.",
+  "fromDate is required": "Start date is required.",
+  "toDate is required": "End date is required.",
   "Time must be in 24-hour HH:MM format (00:00-23:59)":
     "Enter a valid 24-hour time (HH:MM).",
   "Selected doctor does not match the reservation":
@@ -196,6 +200,8 @@ export const messages = {
     passwordChanged: "Your password has been updated.",
     branchAccessUpdated:
       "Your branch access changed. Please verify your active branch.",
+    managerAccessRemoved:
+      "Your manager access changed. You were returned to the workspace.",
   },
   login: {
     title: "Sign in",
@@ -240,6 +246,7 @@ export const messages = {
     receptionNavLink: "Reception",
     billingNavLink: "Billing",
     payoutsNavLink: "Payouts",
+    reportsNavLink: "Reports",
     usersNavLink: "Users",
     changePasswordLink: "Change password",
     logoutButton: "Log out",
@@ -923,7 +930,131 @@ export const messages = {
       zeroWidth: "Reversal reason cannot contain invisible characters.",
       genericFallback: "Please check your input and try again.",
     } satisfies ReasonMessages,
-    errors: {
+    reports: {
+    revenue: {
+      defaultDocumentTitle: "Revenue Report",
+      controlsHeading: "Report scope and period",
+      scopeLabel: "Scope",
+      allBranchesOption: "All branches",
+      periodLegend: "Period",
+      presets: {
+        today: "Today",
+        yesterday: "Yesterday",
+        this_week: "This week",
+        last_7_days: "Last 7 days",
+        this_month: "This month (month to date)",
+        last_month: "Last month",
+        custom: "Custom",
+      },
+      fromDateLabel: "From",
+      toDateLabel: "To",
+      refreshButton: "Refresh",
+      refreshingButton: "Refreshing...",
+      branchListLoadError: "The branch list could not be loaded.",
+      deletedBranchNotice:
+        "The selected branch is no longer available. Showing all branches.",
+      validation: {
+        invalidDate: "Enter valid From and To dates.",
+        rangeOrderInvalid: "From date cannot be after To date.",
+        dateInFuture: "Dates cannot be after today in Cairo.",
+        rangeTooLong: "Date range cannot exceed 366 days.",
+      },
+      states: {
+        loading: "Loading revenue report...",
+        loadErrorPrefix: "Unable to load revenue report.",
+        updating: "Updating",
+        outOfDateBadge: "Out of date",
+        outOfDateDescription:
+          "Displayed figures do not match the current selection.",
+        emptyPeriodNotice: "No bills in this period.",
+        stillChangingNote: "Today's figures are still changing.",
+        newMonthNote:
+          "A new month has just started, so there is little data yet. Choose Last month or Last 7 days for more.",
+        voidedNote: (count: number, formattedAmount: string) =>
+          count === 1
+            ? `Voided: 1 bill (${formattedAmount}) is not included.`
+            : `Voided: ${count} bills (${formattedAmount}) are not included.`,
+        reportUpdatedAnnouncement: "Report updated.",
+        emptyPeriodAnnouncement: "Report updated. No bills in this period.",
+        rolloverAnnouncement:
+          "The Cairo date changed and the report period was updated.",
+      },
+      summaryCards: {
+        heading: "Summary",
+        totalRevenue: "Total revenue",
+        clinicShare: "Clinic share",
+        vezeetaFees: "Vezeeta fees",
+        doctorsShares: "Doctors' shares",
+        bills: "Bills",
+        averageBill: "Average bill",
+        nonePlaceholder: "—",
+      },
+      chart: {
+        byDayHeading: "Revenue by day",
+        byMonthHeading: "Revenue by month",
+        viewAsTableButton: "View as table",
+        groupAriaDescription:
+          "Bar chart of revenue over time. Refer to the text summary above or toggle View as table for full tabular data.",
+        noRevenueSummary: "No revenue in this period.",
+        summaryTotal: (formattedAmount: string) =>
+          `Total revenue: ${formattedAmount}.`,
+        summaryHighestDay: (dateLabel: string, formattedAmount: string) =>
+          `Highest day: ${dateLabel} (${formattedAmount}).`,
+        summaryHighestMonth: (monthLabel: string, formattedAmount: string) =>
+          `Highest month: ${monthLabel} (${formattedAmount}).`,
+        highestLabel: "Highest",
+        zeroMarkerLabel: "0 EGP",
+        readoutPrompt:
+          "Use Left and Right arrow keys, hover, or tap a bar to inspect a period.",
+        readoutLabel: (
+          periodLabel: string,
+          formattedAmount: string,
+          billCount: number,
+          shareText: string,
+        ) =>
+          `${periodLabel}: ${formattedAmount}, ${billCount} ${billCount === 1 ? "bill" : "bills"}, ${shareText} of total`,
+        barAriaLabel: (
+          periodLabel: string,
+          formattedAmount: string,
+          billCount: number,
+          isHighest: boolean,
+        ) =>
+          `${periodLabel}: ${formattedAmount}, ${billCount} ${billCount === 1 ? "bill" : "bills"}${isHighest ? ", Highest" : ""}`,
+        tableCaptionDay: "Revenue by day",
+        tableCaptionMonth: "Revenue by month",
+        dateColumn: "Date",
+        monthColumn: "Month",
+      },
+      tables: {
+        columns: {
+          branch: "Branch",
+          method: "Method",
+          source: "Source",
+          doctor: "Doctor",
+          bills: "Bills",
+          total: "Total",
+          share: "Share",
+          clinic: "Clinic",
+          vezeetaFees: "Vezeeta fees",
+          doctorsShares: "Doctors' shares",
+        },
+        byBranchHeading: "By branch",
+        byBranchCaption: "Revenue by branch",
+        byPaymentMethodHeading: "By payment method",
+        byPaymentMethodCaption: "Revenue by payment method",
+        byPatientSourceHeading: "By patient source",
+        byPatientSourceCaption: "Revenue by patient source",
+        byDoctorHeading: "By doctor",
+        byDoctorCaption: "Revenue by doctor",
+        totalRowLabel: "Total",
+        totalAllDoctorsLabel: (count: number) => `Total (all ${count} doctors)`,
+        showAllDoctors: (count: number) => `Show all ${count} doctors`,
+        showTopDoctors: (limit: number) => `Show top ${limit} doctors`,
+        inactiveDoctorTag: "Inactive",
+      },
+    },
+  },
+  errors: {
       IDEMPOTENCY_KEY_REUSED:
         "This payout could not be submitted. Please start a new payout.",
       TIMEOUT:
@@ -1012,6 +1143,130 @@ export const messages = {
         "Retrying is safe. Check the payouts list to see whether the payout shows as reversed.",
       reversedAnnouncement: (reference: string) =>
         `Payout ${reference} reversed.`,
+    },
+  },
+  reports: {
+    revenue: {
+      defaultDocumentTitle: "Revenue Report",
+      controlsHeading: "Report scope and period",
+      scopeLabel: "Scope",
+      allBranchesOption: "All branches",
+      periodLegend: "Period",
+      presets: {
+        today: "Today",
+        yesterday: "Yesterday",
+        this_week: "This week",
+        last_7_days: "Last 7 days",
+        this_month: "This month (month to date)",
+        last_month: "Last month",
+        custom: "Custom",
+      },
+      fromDateLabel: "From",
+      toDateLabel: "To",
+      refreshButton: "Refresh",
+      refreshingButton: "Refreshing...",
+      branchListLoadError: "The branch list could not be loaded.",
+      deletedBranchNotice:
+        "The selected branch is no longer available. Showing all branches.",
+      validation: {
+        invalidDate: "Enter valid From and To dates.",
+        rangeOrderInvalid: "From date cannot be after To date.",
+        dateInFuture: "Dates cannot be after today in Cairo.",
+        rangeTooLong: "Date range cannot exceed 366 days.",
+      },
+      states: {
+        loading: "Loading revenue report...",
+        loadErrorPrefix: "Unable to load revenue report.",
+        updating: "Updating",
+        outOfDateBadge: "Out of date",
+        outOfDateDescription:
+          "Displayed figures do not match the current selection.",
+        emptyPeriodNotice: "No bills in this period.",
+        stillChangingNote: "Today's figures are still changing.",
+        newMonthNote:
+          "A new month has just started, so there is little data yet. Choose Last month or Last 7 days for more.",
+        voidedNote: (count: number, formattedAmount: string) =>
+          count === 1
+            ? `Voided: 1 bill (${formattedAmount}) is not included.`
+            : `Voided: ${count} bills (${formattedAmount}) are not included.`,
+        reportUpdatedAnnouncement: "Report updated.",
+        emptyPeriodAnnouncement: "Report updated. No bills in this period.",
+        rolloverAnnouncement:
+          "The Cairo date changed and the report period was updated.",
+      },
+      summaryCards: {
+        heading: "Summary",
+        totalRevenue: "Total revenue",
+        clinicShare: "Clinic share",
+        vezeetaFees: "Vezeeta fees",
+        doctorsShares: "Doctors' shares",
+        bills: "Bills",
+        averageBill: "Average bill",
+        nonePlaceholder: "—",
+      },
+      chart: {
+        byDayHeading: "Revenue by day",
+        byMonthHeading: "Revenue by month",
+        viewAsTableButton: "View as table",
+        groupAriaDescription:
+          "Bar chart of revenue over time. Refer to the text summary above or toggle View as table for full tabular data.",
+        noRevenueSummary: "No revenue in this period.",
+        summaryTotal: (formattedAmount: string) =>
+          `Total revenue: ${formattedAmount}.`,
+        summaryHighestDay: (dateLabel: string, formattedAmount: string) =>
+          `Highest day: ${dateLabel} (${formattedAmount}).`,
+        summaryHighestMonth: (monthLabel: string, formattedAmount: string) =>
+          `Highest month: ${monthLabel} (${formattedAmount}).`,
+        highestLabel: "Highest",
+        zeroMarkerLabel: "0 EGP",
+        readoutPrompt:
+          "Use Left and Right arrow keys, hover, or tap a bar to inspect a period.",
+        readoutLabel: (
+          periodLabel: string,
+          formattedAmount: string,
+          billCount: number,
+          shareText: string,
+        ) =>
+          `${periodLabel}: ${formattedAmount}, ${billCount} ${billCount === 1 ? "bill" : "bills"}, ${shareText} of total`,
+        barAriaLabel: (
+          periodLabel: string,
+          formattedAmount: string,
+          billCount: number,
+          isHighest: boolean,
+        ) =>
+          `${periodLabel}: ${formattedAmount}, ${billCount} ${billCount === 1 ? "bill" : "bills"}${isHighest ? ", Highest" : ""}`,
+        tableCaptionDay: "Revenue by day",
+        tableCaptionMonth: "Revenue by month",
+        dateColumn: "Date",
+        monthColumn: "Month",
+      },
+      tables: {
+        columns: {
+          branch: "Branch",
+          method: "Method",
+          source: "Source",
+          doctor: "Doctor",
+          bills: "Bills",
+          total: "Total",
+          share: "Share",
+          clinic: "Clinic",
+          vezeetaFees: "Vezeeta fees",
+          doctorsShares: "Doctors' shares",
+        },
+        byBranchHeading: "By branch",
+        byBranchCaption: "Revenue by branch",
+        byPaymentMethodHeading: "By payment method",
+        byPaymentMethodCaption: "Revenue by payment method",
+        byPatientSourceHeading: "By patient source",
+        byPatientSourceCaption: "Revenue by patient source",
+        byDoctorHeading: "By doctor",
+        byDoctorCaption: "Revenue by doctor",
+        totalRowLabel: "Total",
+        totalAllDoctorsLabel: (count: number) => `Total (all ${count} doctors)`,
+        showAllDoctors: (count: number) => `Show all ${count} doctors`,
+        showTopDoctors: (limit: number) => `Show top ${limit} doctors`,
+        inactiveDoctorTag: "Inactive",
+      },
     },
   },
   errors: {
