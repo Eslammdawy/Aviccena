@@ -1669,4 +1669,137 @@ describe("Manager report CSV download buttons (Step 5.5b)", () => {
       within(banner).getByRole("button", { name: messages.app.retry }),
     ).toBeInTheDocument();
   });
+
+  it("clears a previous export error banner when clicking Refresh on both report screens", async () => {
+    setCairoSystemTime("2026-12-07T10:00:00Z");
+
+    const branches = [makeBranch(1, "BR1", "Downtown")];
+    const manager = makeUser({
+      id: 1,
+      role: "manager",
+      defaultBranchId: null,
+      branches,
+    });
+
+    for (const screenCase of [
+      {
+        route: "/reports/revenue",
+        reportPrefix: "/api/reports/revenue",
+        csvPrefix: "/api/reports/bills.csv",
+        buttonLabel: messages.reports.csvExport.billsButton,
+        fromDate: "2026-12-01",
+        toDate: "2026-12-07",
+        buildResponse: (p: RevenueReportPeriod) => buildRevenueReport(p),
+      },
+      {
+        route: "/reports/payouts",
+        reportPrefix: "/api/reports/payout-balances",
+        csvPrefix: "/api/reports/payouts.csv",
+        buttonLabel: messages.reports.csvExport.payoutsButton,
+        fromDate: "2026-11-07",
+        toDate: "2026-12-07",
+        buildResponse: (p: RevenueReportPeriod) => buildPayoutBalancesReport(p),
+      },
+    ] as const) {
+      let reportFetchCount = 0;
+      let deferNextReport = false;
+      let refreshDeferred = createDeferred<Response>();
+
+      installFetchMock(async (call) => {
+        if (call.url === "/api/auth/me") {
+          return jsonResponse(200, { user: manager });
+        }
+        if (call.url === "/api/branches") {
+          return jsonResponse(200, { branches, defaultBranchId: null });
+        }
+        if (call.url.startsWith(screenCase.reportPrefix)) {
+          reportFetchCount += 1;
+          if (deferNextReport) {
+            return refreshDeferred.promise;
+          }
+          const q = parseReportQuery(call.url);
+          return jsonResponse(
+            200,
+            screenCase.buildResponse({
+              scope: q.scope === "all" ? "all" : "branch",
+              branchId: q.scope === "all" ? null : Number(q.branchId),
+              fromDate: q.fromDate!,
+              toDate: q.toDate!,
+            } as RevenueReportPeriod),
+          );
+        }
+        if (call.url.startsWith(screenCase.csvPrefix)) {
+          return jsonResponse(
+            429,
+            { error: { code: "EXPORT_BUSY", message: "Try in 5s" } },
+            { "retry-after": "5" },
+          );
+        }
+        return jsonResponse(200, { status: "ok", database: "connected" });
+      });
+
+      const uiUser = userEvent.setup();
+      const view = renderAppAt(screenCase.route);
+
+      const downloadBtn = await screen.findByRole("button", {
+        name: screenCase.buttonLabel,
+      });
+      await waitFor(() => expect(downloadBtn).toBeEnabled());
+      const fetchesAfterInitialLoad = reportFetchCount;
+
+      // Trigger an export failure so the error banner is visible and focused
+      await uiUser.click(downloadBtn);
+      const banner = await screen.findByTestId("csv-export-error-banner");
+      expect(banner).toHaveAttribute("role", "alert");
+      expect(banner).toHaveTextContent(messages.errors.EXPORT_BUSY);
+      expect(document.activeElement).toBe(banner);
+
+      // Defer the reload triggered by clicking Refresh so we can assert immediate clearing
+      deferNextReport = true;
+      refreshDeferred = createDeferred<Response>();
+
+      await uiUser.click(
+        screen.getByRole("button", {
+          name: messages.reports.revenue.refreshButton,
+        }),
+      );
+
+      expect(
+        screen.queryByTestId("csv-export-error-banner"),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByTestId("csv-export-status-note"),
+      ).not.toBeInTheDocument();
+      expect(screen.getByTestId("csv-export-live-region")).toHaveTextContent(
+        "",
+      );
+      expect(reportFetchCount).toBe(fetchesAfterInitialLoad + 1);
+      expect(downloadBtn).toBeDisabled();
+
+      // Complete the Refresh reload and confirm banner/note stay cleared
+      await act(async () => {
+        refreshDeferred.resolve(
+          jsonResponse(
+            200,
+            screenCase.buildResponse({
+              scope: "all",
+              branchId: null,
+              fromDate: screenCase.fromDate,
+              toDate: screenCase.toDate,
+            }),
+          ),
+        );
+      });
+
+      await waitFor(() => expect(downloadBtn).toBeEnabled());
+      expect(
+        screen.queryByTestId("csv-export-error-banner"),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByTestId("csv-export-status-note"),
+      ).not.toBeInTheDocument();
+
+      view.unmount();
+    }
+  });
 });
