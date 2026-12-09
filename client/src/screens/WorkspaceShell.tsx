@@ -70,6 +70,7 @@ export function WorkspaceShell({ children }: { children?: ReactNode }) {
   const billingRouteMatch = useMatch("/billing");
   const payoutsRouteMatch = useMatch("/payouts");
   const reportsRouteMatch = useMatch("/reports/*");
+  const doctorsRouteMatch = useMatch("/doctors");
   const usersRouteMatch = useMatch("/users");
 
   if (!user) {
@@ -173,6 +174,19 @@ export function WorkspaceShell({ children }: { children?: ReactNode }) {
                   }
                 >
                   {messages.shell.reportsNavLink}
+                </Link>
+              ) : null}
+              {isManager ? (
+                <Link
+                  to="/doctors"
+                  aria-current={doctorsRouteMatch !== null ? "page" : undefined}
+                  className={
+                    doctorsRouteMatch !== null
+                      ? "rounded-lg border-2 border-teal-700 bg-teal-50 px-3 py-1.5 text-xs font-semibold text-teal-950 underline decoration-2 underline-offset-4"
+                      : "rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  }
+                >
+                  {messages.shell.doctorsNavLink}
                 </Link>
               ) : null}
               {isManager ? (

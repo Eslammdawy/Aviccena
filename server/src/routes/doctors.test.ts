@@ -435,7 +435,7 @@ describe("Step 3.1 branch-scoped doctor routes", () => {
     );
     expect(recFalse.status).toBe(200);
 
-    // Advance clock past session activity throttle (60s) and verify receptionist includeInactive=true returns 403 with zero DB writes
+    // Advance clock past session activity throttle (60s) and verify receptionist includeInactive=true returns 403 MANAGER_ONLY_OPTION with zero DB writes
     nowMs += 2 * 60 * 1000;
     const sessionBefore = db
       .prepare("SELECT last_activity_at, idle_expires_at FROM sessions WHERE user_id = ?")
@@ -449,9 +449,16 @@ describe("Step 3.1 branch-scoped doctor routes", () => {
       { headers: { cookie: recCookie } },
     );
     expect(recTrue.status).toBe(403);
-    await expect(recTrue.json()).resolves.toEqual({
-      error: { code: "FORBIDDEN", message: "Access denied" },
+    const recTrueBody = (await recTrue.json()) as {
+      error: { code: string; message: string; details?: unknown };
+    };
+    expect(recTrueBody).toEqual({
+      error: {
+        code: "MANAGER_ONLY_OPTION",
+        message: "This option is available to managers only",
+      },
     });
+    expect("details" in recTrueBody.error).toBe(false);
 
     const sessionAfter = db
       .prepare("SELECT last_activity_at, idle_expires_at FROM sessions WHERE user_id = ?")
@@ -461,6 +468,34 @@ describe("Step 3.1 branch-scoped doctor routes", () => {
     ).count;
     expect(sessionAfter).toEqual(sessionBefore);
     expect(auditCountAfter).toBe(auditCountBefore);
+
+    // Check order for receptionists: branch access (403 FORBIDDEN) -> query validation (400 VALIDATION_ERROR) -> MANAGER_ONLY_OPTION
+    const recUnauthorizedBranchWithOption = await fetch(
+      `${srv.baseUrl}/api/doctors?branchId=${seeded.branch2Id}&includeInactive=true`,
+      { headers: { cookie: recCookie } },
+    );
+    expect(recUnauthorizedBranchWithOption.status).toBe(403);
+    await expect(recUnauthorizedBranchWithOption.json()).resolves.toEqual({
+      error: { code: "FORBIDDEN", message: "Access denied" },
+    });
+
+    const recInvalidQueryWithOption = await fetch(
+      `${srv.baseUrl}/api/doctors?branchId=${seeded.branch1Id}&includeInactive=yes`,
+      { headers: { cookie: recCookie } },
+    );
+    expect(recInvalidQueryWithOption.status).toBe(400);
+    await expect(recInvalidQueryWithOption.json()).resolves.toMatchObject({
+      error: { code: "VALIDATION_ERROR" },
+    });
+
+    const recUnknownQueryWithOption = await fetch(
+      `${srv.baseUrl}/api/doctors?branchId=${seeded.branch1Id}&includeInactive=true&extra=1`,
+      { headers: { cookie: recCookie } },
+    );
+    expect(recUnknownQueryWithOption.status).toBe(400);
+    await expect(recUnknownQueryWithOption.json()).resolves.toMatchObject({
+      error: { code: "VALIDATION_ERROR" },
+    });
 
     // Cross-branch isolation on GET
     const recOtherBranch = await fetch(

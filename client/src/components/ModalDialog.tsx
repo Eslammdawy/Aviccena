@@ -28,7 +28,7 @@ function getFocusableElements(container: HTMLElement): HTMLElement[] {
 
 export interface ModalDialogProps {
   isOpen: boolean;
-  title: string;
+  title: ReactNode;
   titleId: string;
   onClose: () => void;
   isBusy?: boolean;

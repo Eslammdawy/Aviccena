@@ -5,6 +5,7 @@ import { BranchProvider } from "../branch/BranchContext";
 import { messages } from "../i18n/messages";
 import { BillingScreen } from "../screens/BillingScreen";
 import { ChangePasswordScreen } from "../screens/ChangePasswordScreen";
+import { DoctorsScreen } from "../screens/DoctorsScreen";
 import { LoginScreen } from "../screens/LoginScreen";
 import { PayoutBalancesReportScreen } from "../screens/PayoutBalancesReportScreen";
 import { PayoutsScreen } from "../screens/PayoutsScreen";
@@ -200,6 +201,14 @@ export function AppRoutes({ workspaceHome }: AppRoutesProps) {
           element={
             <ManagerOnlyRoute>
               <Navigate to="/reports/revenue" replace />
+            </ManagerOnlyRoute>
+          }
+        />
+        <Route
+          path="doctors"
+          element={
+            <ManagerOnlyRoute>
+              <DoctorsScreen />
             </ManagerOnlyRoute>
           }
         />

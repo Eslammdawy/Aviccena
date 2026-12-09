@@ -4,6 +4,7 @@ import type {
   Doctor,
   DoctorMutationResponse,
   DoctorsListResponse,
+  UpdateDoctorPayload,
 } from "./types";
 
 export interface ListDoctorsParams {
@@ -42,5 +43,22 @@ export async function createDoctorRequest(
     signal,
     scopedBranchId: payload.branchId,
   });
+  return response.doctor;
+}
+
+export async function updateDoctorRequest(
+  doctorId: number,
+  payload: UpdateDoctorPayload,
+  signal?: AbortSignal,
+): Promise<Doctor> {
+  const response = await apiRequest<DoctorMutationResponse>(
+    `/api/doctors/${doctorId}`,
+    {
+      method: "PATCH",
+      body: payload,
+      signal,
+      scopedBranchId: payload.branchId,
+    },
+  );
   return response.doctor;
 }

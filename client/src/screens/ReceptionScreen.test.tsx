@@ -877,6 +877,9 @@ describe("ReceptionScreen inside WorkspaceShell", () => {
     expect(
       await within(dialog2).findByText(messages.errors.DOCTOR_NAME_TAKEN),
     ).toBeInTheDocument();
+    expect(
+      within(dialog2).queryByText(messages.doctors.addDuplicateHint),
+    ).not.toBeInTheDocument();
     expect(nameInput2.value).toBe("Dr. Existing");
     expect(specialtyInput2.value).toBe("General");
     await waitFor(() => {

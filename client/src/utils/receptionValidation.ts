@@ -75,8 +75,12 @@ function normalizeArabicDigits(value: string): string {
   return result;
 }
 
-function normalizeText(raw: string): string {
+export function normalizeDoctorText(raw: string): string {
   return raw.replace(UNICODE_SPACE_RUN_REGEX, " ").trim().normalize("NFC");
+}
+
+function normalizeText(raw: string): string {
+  return normalizeDoctorText(raw);
 }
 
 function checkTextHygiene(

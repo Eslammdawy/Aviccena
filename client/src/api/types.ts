@@ -112,6 +112,13 @@ export interface CreateDoctorPayload {
   specialty: string;
 }
 
+export interface UpdateDoctorPayload {
+  branchId: number;
+  name?: string;
+  specialty?: string;
+  active?: boolean;
+}
+
 export type ReservationStatus = "booked" | "completed" | "cancelled" | "no_show";
 
 export interface Reservation {

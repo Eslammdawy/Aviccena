@@ -22,6 +22,7 @@ export interface AddDoctorDialogProps {
   onClose: () => void;
   onDoctorCreated: (doctor: Doctor) => void;
   returnFocusRef?: RefObject<HTMLElement | null>;
+  duplicateNameHint?: string;
 }
 
 export function AddDoctorDialog({
@@ -29,12 +30,14 @@ export function AddDoctorDialog({
   onClose,
   onDoctorCreated,
   returnFocusRef,
+  duplicateNameHint,
 }: AddDoctorDialogProps) {
   const { branchId, runScopedRequest } = useWorkspaceData();
 
   const [name, setName] = useState("");
   const [specialty, setSpecialty] = useState("");
   const [nameError, setNameError] = useState<string | null>(null);
+  const [isDuplicateNameError, setIsDuplicateNameError] = useState(false);
   const [specialtyError, setSpecialtyError] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -51,6 +54,7 @@ export function AddDoctorDialog({
       setName("");
       setSpecialty("");
       setNameError(null);
+      setIsDuplicateNameError(false);
       setSpecialtyError(null);
       setFormError(null);
       setIsSubmitting(false);
@@ -90,6 +94,7 @@ export function AddDoctorDialog({
     const nextNameError = validateDoctorName(name);
     const nextSpecialtyError = validateDoctorSpecialty(specialty);
     setNameError(nextNameError);
+    setIsDuplicateNameError(false);
     setSpecialtyError(nextSpecialtyError);
     setFormError(null);
 
@@ -128,13 +133,14 @@ export function AddDoctorDialog({
       isSubmittingRef.current = false;
       setIsSubmitting(false);
 
-      if (err instanceof ApiError && err.isAborted) {
+      if (err instanceof ApiError && (err.isAborted || err.status === 401)) {
         return;
       }
 
       if (err instanceof ApiError) {
         if (err.code === "DOCTOR_NAME_TAKEN") {
           setNameError(mapApiErrorToMessage(err));
+          setIsDuplicateNameError(true);
           setPendingFocus("name");
           return;
         }
@@ -206,6 +212,7 @@ export function AddDoctorDialog({
               setName(event.target.value);
               if (nameError) {
                 setNameError(null);
+                setIsDuplicateNameError(false);
               }
               if (formError) {
                 setFormError(null);
@@ -214,13 +221,16 @@ export function AddDoctorDialog({
             className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 shadow-xs focus:border-teal-600 focus:outline-none focus:ring-2 focus:ring-teal-600/20 disabled:bg-slate-50"
           />
           {nameError ? (
-            <p
+            <div
               id="add-doctor-name-error"
               role="alert"
-              className="mt-1 text-xs text-rose-700"
+              className="mt-1 space-y-0.5 text-xs text-rose-700"
             >
-              {nameError}
-            </p>
+              <p>{nameError}</p>
+              {isDuplicateNameError && duplicateNameHint ? (
+                <p>{duplicateNameHint}</p>
+              ) : null}
+            </div>
           ) : null}
         </div>
 

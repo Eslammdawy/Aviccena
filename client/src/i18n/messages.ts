@@ -247,6 +247,7 @@ export const messages = {
     billingNavLink: "Billing",
     payoutsNavLink: "Payouts",
     reportsNavLink: "Reports",
+    doctorsNavLink: "Doctors",
     usersNavLink: "Users",
     changePasswordLink: "Change password",
     logoutButton: "Log out",
@@ -1423,6 +1424,8 @@ export const messages = {
       "The selected doctor is inactive and cannot accept new reservations.",
     DOCTOR_NAME_TAKEN:
       "A doctor with this name already exists in this branch. If they are not in the list, a manager may need to reactivate them.",
+    DOCTOR_HAS_UPCOMING_BOOKINGS:
+      "This doctor has upcoming bookings. Cancel or move them in Reception first.",
     SLOT_TAKEN:
       "This doctor is already booked for the selected date and time.",
     INVALID_STATUS_TRANSITION:
@@ -1468,6 +1471,76 @@ export const messages = {
     TIMEOUT:
       "The request timed out. Please check whether the bill was saved before trying again.",
     UNKNOWN_ERROR: "Something went wrong. Please try again.",
+  },
+  doctors: {
+    pageTitle: "Doctors",
+    pageSubtitle:
+      "Add doctors, update names and specialties, and deactivate or reactivate doctors in the selected branch.",
+    addButton: "Add doctor",
+    loading: "Loading doctors...",
+    loadError: "Unable to load doctors.",
+    emptyState: "No doctors in this branch.",
+    tableCaption: "Doctors in the selected branch",
+    counts: (active: number, inactive: number) =>
+      `${active} active, ${inactive} inactive`,
+    columns: {
+      name: "Name",
+      specialty: "Specialty",
+      status: "Status",
+      actions: "Actions",
+    },
+    status: {
+      active: "Active",
+      inactive: "Inactive",
+    },
+    actions: {
+      edit: "Edit",
+      deactivate: "Deactivate",
+      reactivate: "Reactivate",
+    },
+    addDuplicateHint:
+      "If this doctor is in the list as Inactive, reactivate them instead.",
+    announcements: {
+      added: "Doctor added.",
+      updated: "Doctor updated.",
+      deactivated: "Doctor deactivated.",
+      reactivated: "Doctor reactivated.",
+    },
+    notices: {
+      doctorNotFound:
+        "This doctor is no longer available in this branch. The list has been refreshed.",
+    },
+    editDialog: {
+      titlePrefix: "Edit",
+      nameLabel: "Doctor name",
+      specialtyLabel: "Specialty",
+      submit: "Save changes",
+      submitting: "Saving...",
+    },
+    deactivateDialog: {
+      titlePrefix: "Deactivate",
+      description:
+        "Deactivated doctors cannot receive new bookings, while existing records and payouts remain available.",
+      checkingBalance: "Checking the payout balance…",
+      checkFailed: "The payout balance could not be checked.",
+      noUnpaidBalance: "No unpaid balance in the last 366 days.",
+      owedWarningBefore: "This doctor is still owed ",
+      owedWarningAfter:
+        " for the last 366 days. Deactivating does not pay or cancel this balance.",
+      overpaidWarningBefore: "This doctor was overpaid by ",
+      overpaidWarningAfter: " in the last 366 days.",
+      upcomingBookingsError:
+        "This doctor has upcoming bookings. Cancel or move them in Reception first.",
+      confirm: "Deactivate",
+      submitting: "Deactivating...",
+    },
+    reactivateDialog: {
+      titlePrefix: "Reactivate",
+      description:
+        "This doctor will become active again and available for new bookings and bills.",
+      confirm: "Reactivate",
+      submitting: "Reactivating...",
+    },
   },
 } as const;
 
@@ -1663,6 +1736,8 @@ export function mapApiErrorToMessage(error: ApiErrorInfo): string {
       return messages.errors.DOCTOR_INACTIVE;
     case "DOCTOR_NAME_TAKEN":
       return messages.errors.DOCTOR_NAME_TAKEN;
+    case "DOCTOR_HAS_UPCOMING_BOOKINGS":
+      return messages.errors.DOCTOR_HAS_UPCOMING_BOOKINGS;
     case "SLOT_TAKEN":
       return messages.errors.SLOT_TAKEN;
     case "INVALID_STATUS_TRANSITION":

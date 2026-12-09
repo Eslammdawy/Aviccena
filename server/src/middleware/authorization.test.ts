@@ -18,9 +18,11 @@ import {
   requireRole,
 } from "./auth.js";
 import {
+  collectRegisteredRoutes,
   findBranchScopedManagerRoutes,
   findMultiBranchManagerRoutes,
   findUnprotectedBranchRoutes,
+  MANAGER_ONLY_OPTION_ROUTES,
   MULTI_BRANCH_MANAGER_API_ROUTES,
 } from "./routeAudit.js";
 
@@ -1586,6 +1588,162 @@ describe("Step 2.3 authorization, must_change_password, role, branch, and cross-
       expect(row.action).toBe("report.exported");
       expect(row.entity).toBe("report");
       expect(row.entity_id).toBeNull();
+    }
+  });
+
+  it("enforces 403 MANAGER_ONLY_OPTION (never FORBIDDEN) on every receptionist-accessible route with a manager-only option", async () => {
+    let currentNowMs = Date.parse("2026-12-06T10:00:00Z");
+    const { db, seeded } = setupTestDb(currentNowMs);
+    const { app, srv } = await bootApp(db, {
+      enableRequestLogging: false,
+      now: () => new Date(currentNowMs),
+    });
+
+    const recOne = await loginAs(srv.baseUrl, "rec_one", "ReceptionPass123!");
+    const recMulti = await loginAs(srv.baseUrl, "rec_multi", "ReceptionPass123!");
+    const mgr = await loginAs(srv.baseUrl, "mgr_null", "ManagerPass123!");
+
+    const nowIso = formatCairoIsoTimestamp(new Date(currentNowMs));
+    const todayCairo = nowIso.slice(0, 10);
+
+    const registeredRoutes = collectRegisteredRoutes(app);
+
+    const optionCases: ReadonlyArray<{
+      readonly method: string;
+      readonly path: string;
+      readonly optionLabel: string;
+      readonly baseUrlPath: string;
+      readonly optionUrlPath: string;
+    }> = [
+      {
+        method: "GET",
+        path: "/api/doctors",
+        optionLabel: "includeInactive=true",
+        baseUrlPath: `/api/doctors?branchId=${seeded.branch1Id}`,
+        optionUrlPath: `/api/doctors?branchId=${seeded.branch1Id}&includeInactive=true`,
+      },
+      {
+        method: "GET",
+        path: "/api/transactions",
+        optionLabel: "includeVoided=true",
+        baseUrlPath: `/api/transactions?branchId=${seeded.branch1Id}&date=${todayCairo}`,
+        optionUrlPath: `/api/transactions?branchId=${seeded.branch1Id}&date=${todayCairo}&includeVoided=true`,
+      },
+      {
+        method: "GET",
+        path: "/api/transactions",
+        optionLabel: "fromDate/toDate",
+        baseUrlPath: `/api/transactions?branchId=${seeded.branch1Id}&date=${todayCairo}`,
+        optionUrlPath: `/api/transactions?branchId=${seeded.branch1Id}&fromDate=${todayCairo}&toDate=${todayCairo}`,
+      },
+    ];
+
+    expect(
+      optionCases.map((entry) => ({
+        method: entry.method,
+        path: entry.path,
+        optionLabel: entry.optionLabel,
+      })),
+    ).toEqual([...MANAGER_ONLY_OPTION_ROUTES]);
+
+    const recOneSessionBefore = db
+      .prepare(
+        "SELECT id, last_activity_at, idle_expires_at FROM sessions WHERE user_id = ? ORDER BY id DESC LIMIT 1",
+      )
+      .get(seeded.recOneId) as {
+      id: number;
+      last_activity_at: string;
+      idle_expires_at: string;
+    };
+    const recMultiSessionBefore = db
+      .prepare(
+        "SELECT id, last_activity_at, idle_expires_at FROM sessions WHERE user_id = ? ORDER BY id DESC LIMIT 1",
+      )
+      .get(seeded.recMultiId) as {
+      id: number;
+      last_activity_at: string;
+      idle_expires_at: string;
+    };
+
+    // Advance past 60s throttle so any accidental idle slide would write to DB
+    currentNowMs += 2 * 60 * 1000;
+    const auditCountBefore = (
+      db.prepare("SELECT COUNT(*) AS count FROM audit_log").get() as {
+        count: number;
+      }
+    ).count;
+
+    for (const testCase of optionCases) {
+      const isRegistered = registeredRoutes.some(
+        (route) =>
+          route.method === testCase.method && route.path === testCase.path,
+      );
+      expect(
+        isRegistered,
+        `Manager-only option route ${testCase.method} ${testCase.path} must be registered`,
+      ).toBe(true);
+
+      for (const recCookie of [recOne.cookie, recMulti.cookie]) {
+        const optionRes = await fetch(
+          `${srv.baseUrl}${testCase.optionUrlPath}`,
+          {
+            method: testCase.method,
+            headers: { cookie: recCookie },
+          },
+        );
+        expect(
+          optionRes.status,
+          `Expected 403 for receptionist on ${testCase.method} ${testCase.path} (${testCase.optionLabel})`,
+        ).toBe(403);
+        const body = (await optionRes.json()) as {
+          error: { code: string; message: string; details?: unknown };
+        };
+        expect(body.error.code).not.toBe("FORBIDDEN");
+        expect(body).toEqual({
+          error: {
+            code: "MANAGER_ONLY_OPTION",
+            message: "This option is available to managers only",
+          },
+        });
+        expect("details" in body.error).toBe(false);
+      }
+    }
+
+    const auditCountAfterDenials = (
+      db.prepare("SELECT COUNT(*) AS count FROM audit_log").get() as {
+        count: number;
+      }
+    ).count;
+    expect(auditCountAfterDenials).toBe(auditCountBefore);
+
+    const recOneSessionAfter = db
+      .prepare(
+        "SELECT id, last_activity_at, idle_expires_at FROM sessions WHERE id = ?",
+      )
+      .get(recOneSessionBefore.id);
+    const recMultiSessionAfter = db
+      .prepare(
+        "SELECT id, last_activity_at, idle_expires_at FROM sessions WHERE id = ?",
+      )
+      .get(recMultiSessionBefore.id);
+    expect(recOneSessionAfter).toEqual(recOneSessionBefore);
+    expect(recMultiSessionAfter).toEqual(recMultiSessionBefore);
+
+    // Base requests (without manager-only option) still succeed for receptionists, and manager succeeds with option
+    for (const testCase of optionCases) {
+      for (const recCookie of [recOne.cookie, recMulti.cookie]) {
+        const baseRes = await fetch(`${srv.baseUrl}${testCase.baseUrlPath}`, {
+          method: testCase.method,
+          headers: { cookie: recCookie },
+        });
+        expect(baseRes.status).toBe(200);
+      }
+
+      const mgrRes = await fetch(`${srv.baseUrl}${testCase.optionUrlPath}`, {
+        method: testCase.method,
+        headers: { cookie: mgr.cookie },
+      });
+      expect(mgrRes.status).toBe(200);
     }
   });
 });

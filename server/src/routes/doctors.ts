@@ -130,8 +130,8 @@ export function createDoctorsRouter(deps: DoctorsRouterDeps): Router {
           next(
             createAuthDenialError(
               403,
-              "FORBIDDEN",
-              AUTH_DENIAL_MESSAGES.FORBIDDEN,
+              "MANAGER_ONLY_OPTION",
+              AUTH_DENIAL_MESSAGES.MANAGER_ONLY_OPTION,
             ),
           );
           return;

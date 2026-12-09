@@ -45,6 +45,35 @@ export const MULTI_BRANCH_MANAGER_API_ROUTES: readonly RouteSignature[] = [
   { method: "GET", path: "/api/reports/payouts.csv" },
 ];
 
+export interface ManagerOnlyOptionRouteSpec {
+  readonly method: string;
+  readonly path: string;
+  readonly optionLabel: string;
+}
+
+/**
+ * Explicit list of receptionist-accessible `/api` routes that accept a
+ * manager-only query option. Every entry must return `403 MANAGER_ONLY_OPTION`
+ * (never `FORBIDDEN`) when a receptionist supplies that option.
+ */
+export const MANAGER_ONLY_OPTION_ROUTES: readonly ManagerOnlyOptionRouteSpec[] = [
+  {
+    method: "GET",
+    path: "/api/doctors",
+    optionLabel: "includeInactive=true",
+  },
+  {
+    method: "GET",
+    path: "/api/transactions",
+    optionLabel: "includeVoided=true",
+  },
+  {
+    method: "GET",
+    path: "/api/transactions",
+    optionLabel: "fromDate/toDate",
+  },
+];
+
 export interface RegisteredRoute {
   method: string;
   path: string;
