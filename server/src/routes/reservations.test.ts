@@ -3090,6 +3090,40 @@ describe("Reservation routes (/api/reservations)", () => {
     );
     expect(graceBoundaryRes.status).toBe(200);
 
+    // 4b. Earlier today outside the 30-min grace window (at 12:30 Cairo, 11:30 is 60 min earlier):
+    // patientName/room correction succeeds, while changing time to 11:45 (still outside grace) fails
+    setNow(new Date("2026-12-04T10:30:00Z"));
+    const recDay2LaterCookie = await loginAs(baseUrl, "rec_b1", "RecPass12345!");
+    const earlierTodayNameRoomEdit = await apiJson<{ reservation: ReservationDto }>(
+      baseUrl,
+      "PATCH",
+      `/api/reservations/${resId}`,
+      recDay2LaterCookie,
+      {
+        branchId: seeded.branch1Id,
+        patientName: "Earlier Today Patient",
+        room: "Room 5",
+      },
+    );
+    expect(earlierTodayNameRoomEdit.status).toBe(200);
+    expect(earlierTodayNameRoomEdit.body.reservation.patientName).toBe(
+      "Earlier Today Patient",
+    );
+    expect(earlierTodayNameRoomEdit.body.reservation.room).toBe("Room 5");
+
+    const earlierTodayTimeFail = await apiJson<{ error: { code: string } }>(
+      baseUrl,
+      "PATCH",
+      `/api/reservations/${resId}`,
+      recDay2LaterCookie,
+      {
+        branchId: seeded.branch1Id,
+        time: "11:45",
+      },
+    );
+    expect(earlierTodayTimeFail.status).toBe(400);
+    expect(earlierTodayTimeFail.body.error.code).toBe("RESERVATION_IN_PAST");
+
     // 5. Leap-day 1-year boundary matching create booking: on 2028-02-29, 2029-02-28 allowed, 2029-03-01 rejected
     setNow(new Date("2028-02-29T10:00:00Z"));
     const recLeapCookie = await loginAs(baseUrl, "rec_b1", "RecPass12345!");
@@ -3126,6 +3160,7 @@ describe("Reservation routes (/api/reservations)", () => {
       .all(String(resId)) as Array<{ action: string }>;
     expect(auditActions.map((a) => a.action)).toEqual([
       "reservation.created",
+      "reservation.updated",
       "reservation.updated",
       "reservation.updated",
       "reservation.updated",

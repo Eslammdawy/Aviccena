@@ -1447,6 +1447,10 @@ describe("ReceptionScreen inside WorkspaceShell", () => {
 
   it("shows Edit only on booked rows (including billed booked bookings), opens dialog with initial values and read-only doctor, validates, sends branchId + changed fields only, and guards double-submit & Escape", async () => {
     const user = userEvent.setup();
+    const setItemSpy = vi.spyOn(Storage.prototype, "setItem");
+    const consoleLogSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    const consoleWarnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const consoleErrorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     const today = getCairoTodayDate();
     const b1 = makeBranch(1, "BR1", "Downtown");
     const manager = makeUser({
@@ -1584,6 +1588,23 @@ describe("ReceptionScreen inside WorkspaceShell", () => {
     expect(roomInput.value).toBe("Room 2");
     expect(saveBtn).toBeDisabled();
 
+    // Focus trap inside EditBookingDialog: Shift+Tab from first focusable wraps to last (Cancel), Tab wraps back to first
+    const closeIconBtn = within(dialog).getAllByRole("button", {
+      name: messages.app.cancel,
+    })[0]!;
+    const cancelFooterBtn = within(dialog).getAllByRole("button", {
+      name: messages.app.cancel,
+    })[1]!;
+    expect(document.activeElement).toBe(nameInput);
+    await user.tab({ shift: true });
+    expect(document.activeElement).toBe(closeIconBtn);
+    await user.tab({ shift: true });
+    expect(document.activeElement).toBe(cancelFooterBtn);
+    await user.tab();
+    expect(document.activeElement).toBe(closeIconBtn);
+    await user.tab();
+    expect(document.activeElement).toBe(nameInput);
+
     // Escape closes dialog and restores focus to row's Edit button
     await user.keyboard("{Escape}");
     expect(
@@ -1682,6 +1703,27 @@ describe("ReceptionScreen inside WorkspaceShell", () => {
         }),
       );
     });
+
+    // No patient data written to URL, browser storage, or console
+    expect(window.location.href).not.toContain("Mona");
+    expect(window.location.href).not.toContain("Nadia");
+    expect(window.location.href).not.toContain("01012345678");
+    expect(setItemSpy).not.toHaveBeenCalled();
+    const allConsoleOutput = [
+      ...consoleLogSpy.mock.calls,
+      ...consoleWarnSpy.mock.calls,
+      ...consoleErrorSpy.mock.calls,
+    ]
+      .flat()
+      .map(String)
+      .join(" ");
+    expect(allConsoleOutput).not.toContain("Mona Adel");
+    expect(allConsoleOutput).not.toContain("Nadia Hassan");
+    expect(allConsoleOutput).not.toContain("01012345678");
+    setItemSpy.mockRestore();
+    consoleLogSpy.mockRestore();
+    consoleWarnSpy.mockRestore();
+    consoleErrorSpy.mockRestore();
   });
 
   it("allows editing name/phone/room on a past booked reservation, validates changed date/time, and handles inactive-doctor bookings and DOCTOR_INACTIVE", async () => {
