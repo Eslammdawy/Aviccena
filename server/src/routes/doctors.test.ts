@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import type Database from "better-sqlite3";
 import type { Express } from "express";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createApp, disposeApp, type CreateAppOptions } from "../app.js";
 import type { PasswordService } from "../auth/password.js";
 import { writeAuditLog } from "../db/audit.js";
@@ -694,7 +694,7 @@ describe("Step 3.1 branch-scoped doctor routes", () => {
     const recCookie = await loginAs(srv.baseUrl, "rec1", "ReceptionPass123!");
     const mgrCookie = await loginAs(srv.baseUrl, "mgr1", "ManagerPass123!");
 
-    // Receptionist gets 403 FORBIDDEN even on own branch doctor
+    // Receptionist gets 403 MANAGER_ONLY even on own branch doctor
     const recPatch = await fetch(
       `${srv.baseUrl}/api/doctors/${seeded.docB1ActiveId}`,
       {
@@ -708,6 +708,12 @@ describe("Step 3.1 branch-scoped doctor routes", () => {
       },
     );
     expect(recPatch.status).toBe(403);
+    await expect(recPatch.json()).resolves.toEqual({
+      error: {
+        code: "MANAGER_ONLY",
+        message: "Only a manager can perform this action",
+      },
+    });
 
     // Manager scoping: PATCH doctor from branch 2 while naming branch 1 returns identical 404 as nonexistent id
     const crossBranchPatch = await fetch(
@@ -1257,15 +1263,25 @@ describe("Step 3.1 branch-scoped doctor routes", () => {
       },
       body: JSON.stringify({ branchId: seeded.branch1Id }),
     });
-    // 403 receptionist patch
-    await fetch(`${srv.baseUrl}/api/doctors/${createdDoc.id}`, {
-      method: "PATCH",
-      headers: {
-        "content-type": "application/json",
-        origin: ALLOWED_ORIGIN,
-        cookie: recCookie,
+    // 403 MANAGER_ONLY receptionist patch
+    const recRefusedPatch = await fetch(
+      `${srv.baseUrl}/api/doctors/${createdDoc.id}`,
+      {
+        method: "PATCH",
+        headers: {
+          "content-type": "application/json",
+          origin: ALLOWED_ORIGIN,
+          cookie: recCookie,
+        },
+        body: JSON.stringify({ branchId: seeded.branch1Id, active: false }),
       },
-      body: JSON.stringify({ branchId: seeded.branch1Id, active: false }),
+    );
+    expect(recRefusedPatch.status).toBe(403);
+    await expect(recRefusedPatch.json()).resolves.toEqual({
+      error: {
+        code: "MANAGER_ONLY",
+        message: "Only a manager can perform this action",
+      },
     });
     // 404 cross-branch patch
     await fetch(`${srv.baseUrl}/api/doctors/${seeded.docB2ActiveId}`, {
@@ -1356,5 +1372,188 @@ describe("Step 3.1 branch-scoped doctor routes", () => {
       expect(row.details).not.toContain("Dermatology");
       expect(row.details).not.toContain("Renamed");
     }
+  });
+
+  it("PATCH /api/doctors/:id checks MANAGER_ONLY after auth/password-change and before body validation, branch checks, or doctor DB reads", async () => {
+    let nowMs = Date.parse("2026-12-03T10:00:00+02:00");
+    const { db, seeded } = setupTestDb(nowMs);
+    const { srv } = await bootApp(db, { now: () => new Date(nowMs) });
+
+    const recTempCookie = await loginAs(srv.baseUrl, "rec_temp", "TempPass1234!");
+    const recCookie = await loginAs(srv.baseUrl, "rec1", "ReceptionPass123!");
+    const recMultiCookie = await loginAs(
+      srv.baseUrl,
+      "rec_multi",
+      "ReceptionPass123!",
+    );
+
+    // 1. must_change_password=1 gate runs before MANAGER_ONLY, even with invalid body or nonexistent id
+    for (const [urlPath, body] of [
+      [
+        `/api/doctors/${seeded.docB1ActiveId}`,
+        { branchId: seeded.branch1Id, specialty: "ENT" },
+      ],
+      ["/api/doctors/999999", { invalid: true }],
+    ] as const) {
+      const tempRes = await fetch(`${srv.baseUrl}${urlPath}`, {
+        method: "PATCH",
+        headers: {
+          "content-type": "application/json",
+          origin: ALLOWED_ORIGIN,
+          cookie: recTempCookie,
+        },
+        body: JSON.stringify(body),
+      });
+      expect(tempRes.status).toBe(403);
+      await expect(tempRes.json()).resolves.toEqual({
+        error: {
+          code: "PASSWORD_CHANGE_REQUIRED",
+          message: "Password change required",
+        },
+      });
+    }
+
+    // Advance past 60s session activity throttle so any accidental DB write is detectable
+    nowMs += 2 * 60 * 1000;
+    const recSessionBefore = db
+      .prepare(
+        "SELECT id, last_activity_at, idle_expires_at FROM sessions WHERE user_id = ? ORDER BY id DESC LIMIT 1",
+      )
+      .get(seeded.recB1Id);
+    const recMultiSessionBefore = db
+      .prepare(
+        "SELECT id, last_activity_at, idle_expires_at FROM sessions WHERE user_id = ? ORDER BY id DESC LIMIT 1",
+      )
+      .get(seeded.recMultiId);
+    const auditCountBefore = (
+      db.prepare("SELECT COUNT(*) AS count FROM audit_log").get() as {
+        count: number;
+      }
+    ).count;
+
+    // 2. Receptionist requests with invalid bodies, nonexistent/malformed ids, or unauthorized/nonexistent branches
+    // all short-circuit to 403 MANAGER_ONLY without reading doctors or branches tables or writing DB state.
+    const prepareSpy = vi.spyOn(db, "prepare");
+    try {
+      const cases: ReadonlyArray<{
+        label: string;
+        cookie: string;
+        urlPath: string;
+        body: Record<string, unknown>;
+      }> = [
+        {
+          label: "missing branchId",
+          cookie: recCookie,
+          urlPath: `/api/doctors/${seeded.docB1ActiveId}`,
+          body: { specialty: "ENT" },
+        },
+        {
+          label: "empty update body",
+          cookie: recCookie,
+          urlPath: `/api/doctors/${seeded.docB1ActiveId}`,
+          body: { branchId: seeded.branch1Id },
+        },
+        {
+          label: "invalid name digits",
+          cookie: recCookie,
+          urlPath: `/api/doctors/${seeded.docB1ActiveId}`,
+          body: { branchId: seeded.branch1Id, name: "123" },
+        },
+        {
+          label: "unknown body field",
+          cookie: recCookie,
+          urlPath: `/api/doctors/${seeded.docB1ActiveId}`,
+          body: { branchId: seeded.branch1Id, specialty: "ENT", extra: true },
+        },
+        {
+          label: "nonexistent doctor id with valid body",
+          cookie: recCookie,
+          urlPath: "/api/doctors/999999",
+          body: { branchId: seeded.branch1Id, specialty: "ENT" },
+        },
+        {
+          label: "nonexistent doctor id with invalid body",
+          cookie: recCookie,
+          urlPath: "/api/doctors/999999",
+          body: { name: "123", extra: true },
+        },
+        {
+          label: "malformed doctor id and query param with invalid body",
+          cookie: recCookie,
+          urlPath: "/api/doctors/not-a-number?extra=1",
+          body: { branchId: "bad" },
+        },
+        {
+          label: "unauthorized branchId",
+          cookie: recCookie,
+          urlPath: `/api/doctors/${seeded.docB2ActiveId}`,
+          body: { branchId: seeded.branch2Id, specialty: "ENT" },
+        },
+        {
+          label: "nonexistent branchId",
+          cookie: recCookie,
+          urlPath: `/api/doctors/${seeded.docB1ActiveId}`,
+          body: { branchId: 999999, specialty: "ENT" },
+        },
+        {
+          label: "multi-branch receptionist with invalid body and nonexistent doctor id",
+          cookie: recMultiCookie,
+          urlPath: "/api/doctors/999999",
+          body: { branchId: seeded.branch2Id, name: "123" },
+        },
+      ];
+
+      for (const testCase of cases) {
+        const res = await fetch(`${srv.baseUrl}${testCase.urlPath}`, {
+          method: "PATCH",
+          headers: {
+            "content-type": "application/json",
+            origin: ALLOWED_ORIGIN,
+            cookie: testCase.cookie,
+          },
+          body: JSON.stringify(testCase.body),
+        });
+        expect(res.status, testCase.label).toBe(403);
+        await expect(res.json()).resolves.toEqual({
+          error: {
+            code: "MANAGER_ONLY",
+            message: "Only a manager can perform this action",
+          },
+        });
+      }
+
+      const preparedSqlStatements = prepareSpy.mock.calls.map((args) =>
+        String(args[0]),
+      );
+      expect(preparedSqlStatements.length).toBeGreaterThan(0);
+      for (const sql of preparedSqlStatements) {
+        expect(sql).not.toMatch(/\bdoctors\b/i);
+        expect(sql).not.toMatch(/\breservations\b/i);
+        expect(sql).not.toMatch(/\baudit_log\b/i);
+        expect(sql).not.toMatch(/^\s*UPDATE\s+sessions\b/i);
+      }
+    } finally {
+      prepareSpy.mockRestore();
+    }
+
+    const recSessionAfter = db
+      .prepare(
+        "SELECT id, last_activity_at, idle_expires_at FROM sessions WHERE user_id = ? ORDER BY id DESC LIMIT 1",
+      )
+      .get(seeded.recB1Id);
+    const recMultiSessionAfter = db
+      .prepare(
+        "SELECT id, last_activity_at, idle_expires_at FROM sessions WHERE user_id = ? ORDER BY id DESC LIMIT 1",
+      )
+      .get(seeded.recMultiId);
+    const auditCountAfter = (
+      db.prepare("SELECT COUNT(*) AS count FROM audit_log").get() as {
+        count: number;
+      }
+    ).count;
+
+    expect(recSessionAfter).toEqual(recSessionBefore);
+    expect(recMultiSessionAfter).toEqual(recMultiSessionBefore);
+    expect(auditCountAfter).toBe(auditCountBefore);
   });
 });

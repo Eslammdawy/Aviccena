@@ -1326,7 +1326,7 @@ describe("Step 2.3 authorization, must_change_password, role, branch, and cross-
     }
   });
 
-  it("enforces 403 MANAGER_ONLY on every branch-scoped and multi-branch manager-only route except the explicit temporary doctor exception", async () => {
+  it("enforces 403 MANAGER_ONLY on every branch-scoped and multi-branch manager-only route with no exceptions", async () => {
     let currentNowMs = Date.parse("2026-12-06T10:00:00Z");
     const { db, seeded } = setupTestDb(currentNowMs);
     const { app, srv } = await bootApp(db, {
@@ -1368,14 +1368,12 @@ describe("Step 2.3 authorization, must_change_password, role, branch, and cross-
     const discovered = findBranchScopedManagerRoutes(app);
     expect(discovered.length).toBeGreaterThanOrEqual(3);
 
-    const EXCEPTIONS = [
-      // TODO: switch to MANAGER_ONLY when the doctor-management screen calls it with a branch
-      "PATCH /api/doctors/:id",
-    ] as const;
+    const EXCEPTIONS: readonly string[] = [];
 
-    expect(EXCEPTIONS).toEqual(["PATCH /api/doctors/:id"]);
+    expect(EXCEPTIONS).toEqual([]);
 
     const discoveredSignatures = discovered.map((r) => `${r.method} ${r.path}`);
+    expect(discoveredSignatures).toContain("PATCH /api/doctors/:id");
     for (const exceptionSig of EXCEPTIONS) {
       expect(discoveredSignatures).toContain(exceptionSig);
     }
@@ -1384,6 +1382,10 @@ describe("Step 2.3 authorization, must_change_password, role, branch, and cross-
       string,
       { urlPath: string; body?: Record<string, unknown> }
     > = {
+      "PATCH /api/doctors/:id": {
+        urlPath: `/api/doctors/${seeded.doctorB1Id}`,
+        body: { branchId: seeded.branch1Id, specialty: "Internal Medicine" },
+      },
       "POST /api/transactions/:id/void": {
         urlPath: `/api/transactions/${txId}/void`,
         body: { branchId: seeded.branch1Id, reason: "Structural check void" },

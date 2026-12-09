@@ -6,6 +6,7 @@ import {
   AUTH_DENIAL_MESSAGES,
   getAuthorizedRecord,
   requireBranchAccess,
+  requireManagerOnly,
   requireRecordBranchAccess,
   requireRole,
 } from "../middleware/auth.js";
@@ -272,7 +273,7 @@ export function createDoctorsRouter(deps: DoctorsRouterDeps): Router {
 
   router.patch(
     "/:id",
-    requireRole("manager"),
+    requireManagerOnly(),
     requireBranchAccess({ source: "body", field: "branchId" }),
     requireRecordBranchAccess<DoctorDbRow>({
       db: deps.db,
