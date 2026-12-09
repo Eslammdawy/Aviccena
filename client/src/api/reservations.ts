@@ -5,6 +5,7 @@ import type {
   Reservation,
   ReservationMutationResponse,
   ReservationsListResponse,
+  UpdateReservationDetailsPayload,
   UpdateReservationStatusPayload,
 } from "./types";
 
@@ -54,6 +55,23 @@ export async function createReservationRequest(
 export async function updateReservationStatusRequest(
   reservationId: number,
   payload: UpdateReservationStatusPayload,
+  signal?: AbortSignal,
+): Promise<Reservation> {
+  const response = await apiRequest<ReservationMutationResponse>(
+    `/api/reservations/${reservationId}`,
+    {
+      method: "PATCH",
+      body: payload,
+      signal,
+      scopedBranchId: payload.branchId,
+    },
+  );
+  return response.reservation;
+}
+
+export async function updateReservationDetailsRequest(
+  reservationId: number,
+  payload: UpdateReservationDetailsPayload,
   signal?: AbortSignal,
 ): Promise<Reservation> {
   const response = await apiRequest<ReservationMutationResponse>(

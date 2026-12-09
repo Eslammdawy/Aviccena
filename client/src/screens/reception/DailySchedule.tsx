@@ -20,6 +20,7 @@ export interface DailyScheduleProps {
   selectedRowId: number | null;
   updatingReservationIds: ReadonlySet<number>;
   rowRefs: MutableRefObject<Map<number, HTMLLIElement>>;
+  editButtonRefs: MutableRefObject<Map<number, HTMLButtonElement>>;
   onDateChange: (nextDate: string) => void;
   onShiftDate: (deltaDays: number) => void;
   onResetToday: () => void;
@@ -30,6 +31,11 @@ export interface DailyScheduleProps {
   onDirectStatusChange: (
     reservation: Reservation,
     targetStatus: "completed" | "no_show",
+  ) => void;
+  onOpenEditDialog: (
+    reservation: Reservation,
+    doctorLabel: string,
+    isDoctorInactive: boolean,
   ) => void;
   onOpenCancelDialog: (reservation: Reservation, doctorLabel: string) => void;
   onOpenCorrectionDialog: (
@@ -64,6 +70,7 @@ export function DailySchedule({
   selectedRowId,
   updatingReservationIds,
   rowRefs,
+  editButtonRefs,
   onDateChange,
   onShiftDate,
   onResetToday,
@@ -72,6 +79,7 @@ export function DailySchedule({
   onRetrySchedule,
   onSelectRow,
   onDirectStatusChange,
+  onOpenEditDialog,
   onOpenCancelDialog,
   onOpenCorrectionDialog,
 }: DailyScheduleProps) {
@@ -436,6 +444,30 @@ export function DailySchedule({
                           className="rounded-md border border-amber-300 bg-amber-50 px-2 py-1 text-xs font-medium text-amber-900 hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-50"
                         >
                           {messages.reception.buttons.noShow}
+                        </button>
+                        <button
+                          ref={(node) => {
+                            if (node) {
+                              editButtonRefs.current.set(reservation.id, node);
+                            } else {
+                              editButtonRefs.current.delete(reservation.id);
+                            }
+                          }}
+                          type="button"
+                          disabled={isUpdating}
+                          aria-label={messages.reception.ariaActions.editAt(
+                            reservation.time,
+                          )}
+                          onClick={() =>
+                            onOpenEditDialog(
+                              reservation,
+                              doctorLabel,
+                              isDoctorInactiveForManager,
+                            )
+                          }
+                          className="rounded-md border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          {messages.reception.buttons.edit}
                         </button>
                         <button
                           type="button"

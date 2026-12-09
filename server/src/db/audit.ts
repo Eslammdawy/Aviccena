@@ -159,6 +159,32 @@ const reservationCreatedDetailsSchema = z
   })
   .strict();
 
+export const RESERVATION_UPDATED_FIELDS = [
+  "patientName",
+  "phone",
+  "date",
+  "time",
+  "room",
+] as const;
+
+const reservationUpdatedDetailsSchema = z
+  .object({
+    branchId: branchIdNumberSchema,
+    changedFields: z
+      .array(z.enum(RESERVATION_UPDATED_FIELDS))
+      .min(1)
+      .refine((fields) => {
+        const canonical = RESERVATION_UPDATED_FIELDS.filter((field) =>
+          fields.includes(field),
+        );
+        return (
+          fields.length === canonical.length &&
+          fields.every((field, index) => field === canonical[index])
+        );
+      }, "changedFields must be unique and in canonical order ['patientName', 'phone', 'date', 'time', 'room']"),
+  })
+  .strict();
+
 const reservationStatusChangedDetailsSchema = z
   .object({
     branchId: branchIdNumberSchema,
@@ -312,6 +338,10 @@ const AUDIT_ACTION_SPECS = {
   "reservation.created": {
     entity: "reservation",
     detailsSchema: reservationCreatedDetailsSchema,
+  },
+  "reservation.updated": {
+    entity: "reservation",
+    detailsSchema: reservationUpdatedDetailsSchema,
   },
   "reservation.status_changed": {
     entity: "reservation",

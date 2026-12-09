@@ -1,12 +1,12 @@
 import type Database from "better-sqlite3";
-import { Router } from "express";
+import { Router, type Request } from "express";
 import type { UserRole } from "../auth/sessions.js";
 import { alignToWholeSecondMs } from "../auth/sessions.js";
 import {
   DEFAULT_RESERVATION_PAST_GRACE_MINUTES,
   MAX_RESERVATION_PAST_GRACE_MINUTES,
 } from "../config/env.js";
-import { writeAuditLog } from "../db/audit.js";
+import { RESERVATION_UPDATED_FIELDS, writeAuditLog } from "../db/audit.js";
 import {
   generateReservationReference,
   insertReservation,
@@ -20,11 +20,12 @@ import {
   requireRole,
 } from "../middleware/auth.js";
 import { AppError, createAuthDenialError } from "../middleware/errorHandler.js";
-import { emptyQuerySchema } from "../schemas/domain.js";
+import { emptyQuerySchema, recordIdParamSchema } from "../schemas/domain.js";
 import {
   createReservationRequestSchema,
   listReservationsQuerySchema,
-  updateReservationStatusRequestSchema,
+  patchReservationRequestSchema,
+  type PatchReservationRequest,
 } from "../schemas/reservations.js";
 import {
   checkReservationDateTimeLimits,
@@ -78,6 +79,10 @@ const RESERVATION_RECORD_COLUMNS_SQL =
 
 const UNIQUE_SLOT_ERROR_REGEX =
   /UNIQUE constraint failed:\s*(?:reservations\.doctor_id,\s*reservations\.date,\s*reservations\.time|index 'idx_reservations_unique_active_slot')/i;
+
+const parsedPatchPayloads = new WeakMap<Request, PatchReservationRequest>();
+
+type ReservationUpdatedField = (typeof RESERVATION_UPDATED_FIELDS)[number];
 
 function computeMonotonicNowIso(
   previousIso: string,
@@ -405,6 +410,34 @@ export function createReservationsRouter(deps: ReservationsRouterDeps): Router {
     "/:id",
     requireRole("receptionist", "manager"),
     requireBranchAccess({ source: "body", field: "branchId" }),
+    (req, _res, next) => {
+      const parsedId = recordIdParamSchema.safeParse(req.params.id);
+      if (!parsedId.success) {
+        next(
+          new AppError(
+            400,
+            "VALIDATION_ERROR",
+            "Invalid id route parameter",
+          ),
+        );
+        return;
+      }
+
+      const parsedQuery = emptyQuerySchema.safeParse(req.query);
+      if (!parsedQuery.success) {
+        next(parsedQuery.error);
+        return;
+      }
+
+      const parsedBody = patchReservationRequestSchema.safeParse(req.body);
+      if (!parsedBody.success) {
+        next(parsedBody.error);
+        return;
+      }
+
+      parsedPatchPayloads.set(req, parsedBody.data);
+      next();
+    },
     requireRecordBranchAccess<ReservationDbRow>({
       db: deps.db,
       table: "reservations",
@@ -427,24 +460,14 @@ export function createReservationsRouter(deps: ReservationsRouterDeps): Router {
           return;
         }
 
-        const parsedQuery = emptyQuerySchema.safeParse(req.query);
-        if (!parsedQuery.success) {
-          next(parsedQuery.error);
-          return;
-        }
-
-        const parsedBody = updateReservationStatusRequestSchema.safeParse(
-          req.body,
-        );
-        if (!parsedBody.success) {
-          next(parsedBody.error);
-          return;
+        const parsedBody = parsedPatchPayloads.get(req);
+        if (!parsedBody) {
+          throw new Error("Parsed PATCH reservation payload missing");
         }
 
         const branchId = req.auth.branchId;
         const actorUserId = req.auth.user.id;
         const reservationId = getAuthorizedRecord<ReservationDbRow>(res).id;
-        const targetStatus = parsedBody.data.status;
 
         const reservation = runImmediateTransaction(
           deps.db,
@@ -498,56 +521,245 @@ export function createReservationsRouter(deps: ReservationsRouterDeps): Router {
               }
             }
 
-            if (fresh.status === targetStatus) {
-              return toReservationDto(fresh);
-            }
+            if (parsedBody.kind === "status") {
+              const targetStatus = parsedBody.status;
 
-            if (fresh.status === "booked") {
-              // Every authenticated branch-authorized role may move booked -> completed/cancelled/no_show.
-            } else if (isManagerOnlyCorrection(fresh.status, targetStatus)) {
-              if (actorRow.role !== "manager") {
-                throw createAuthDenialError(
-                  403,
-                  "STATUS_CHANGE_MANAGER_ONLY",
-                  AUTH_DENIAL_MESSAGES.STATUS_CHANGE_MANAGER_ONLY,
+              if (fresh.status === targetStatus) {
+                return toReservationDto(fresh);
+              }
+
+              if (fresh.status === "booked") {
+                // Every authenticated branch-authorized role may move booked -> completed/cancelled/no_show.
+              } else if (isManagerOnlyCorrection(fresh.status, targetStatus)) {
+                if (actorRow.role !== "manager") {
+                  throw createAuthDenialError(
+                    403,
+                    "STATUS_CHANGE_MANAGER_ONLY",
+                    AUTH_DENIAL_MESSAGES.STATUS_CHANGE_MANAGER_ONLY,
+                  );
+                }
+              } else {
+                throw new AppError(
+                  409,
+                  "INVALID_STATUS_TRANSITION",
+                  "This reservation status transition is not allowed",
                 );
               }
-            } else {
+
+              if (targetStatus === "cancelled") {
+                const activePayment = deps.db
+                  .prepare(
+                    `SELECT 1 AS ok
+                     FROM transactions
+                     WHERE reservation_id = ? AND voided_at IS NULL
+                     LIMIT 1`,
+                  )
+                  .get(reservationId) as { ok: number } | undefined;
+
+                if (activePayment) {
+                  throw new AppError(
+                    409,
+                    "RESERVATION_HAS_PAYMENT",
+                    "Cannot cancel a reservation that has an active payment",
+                  );
+                }
+              }
+
+              const updatedAt = computeMonotonicNowIso(fresh.updated_at, now);
+              try {
+                deps.db
+                  .prepare(
+                    `UPDATE reservations
+                     SET status = ?, updated_at = ?
+                     WHERE id = ? AND branch_id = ?`,
+                  )
+                  .run(targetStatus, updatedAt, reservationId, branchId);
+              } catch (err) {
+                const mapped = mapReservationDbError(err);
+                if (mapped !== null) {
+                  throw mapped;
+                }
+                throw err;
+              }
+
+              auditWriter(
+                deps.db,
+                {
+                  userId: actorUserId,
+                  action: "reservation.status_changed",
+                  entity: "reservation",
+                  entityId: String(reservationId),
+                  details: {
+                    branchId,
+                    from: fresh.status,
+                    to: targetStatus,
+                  },
+                },
+                { timestamp: updatedAt },
+              );
+
+              const updatedRow = loadReservationRowByIdAndBranch(
+                deps.db,
+                reservationId,
+                branchId,
+              );
+              if (!updatedRow) {
+                throw new Error("Updated reservation not found");
+              }
+              return toReservationDto(updatedRow);
+            }
+
+            // Detail-edit path
+            if (fresh.status !== "booked") {
               throw new AppError(
                 409,
-                "INVALID_STATUS_TRANSITION",
-                "This reservation status transition is not allowed",
+                "RESERVATION_NOT_EDITABLE",
+                "This booking can no longer be edited.",
               );
             }
 
-            if (targetStatus === "cancelled") {
-              const activePayment = deps.db
-                .prepare(
-                  `SELECT 1 AS ok
-                   FROM transactions
-                   WHERE reservation_id = ? AND voided_at IS NULL
-                   LIMIT 1`,
-                )
-                .get(reservationId) as { ok: number } | undefined;
+            const nextPatientName =
+              parsedBody.patientName !== undefined
+                ? parsedBody.patientName
+                : fresh.patient_name;
+            const nextPhone =
+              parsedBody.phone !== undefined ? parsedBody.phone : fresh.phone;
+            const nextDate =
+              parsedBody.date !== undefined ? parsedBody.date : fresh.date;
+            const nextTime =
+              parsedBody.time !== undefined ? parsedBody.time : fresh.time;
+            const nextRoom =
+              parsedBody.room !== undefined ? parsedBody.room : fresh.room;
 
-              if (activePayment) {
+            const changedFields: ReservationUpdatedField[] = [];
+            if (nextPatientName !== fresh.patient_name) {
+              changedFields.push("patientName");
+            }
+            if (nextPhone !== fresh.phone) {
+              changedFields.push("phone");
+            }
+            if (nextDate !== fresh.date) {
+              changedFields.push("date");
+            }
+            if (nextTime !== fresh.time) {
+              changedFields.push("time");
+            }
+            if (nextRoom !== fresh.room) {
+              changedFields.push("room");
+            }
+
+            if (changedFields.length === 0) {
+              return toReservationDto(fresh);
+            }
+
+            const dateOrTimeChanged =
+              nextDate !== fresh.date || nextTime !== fresh.time;
+            const roomChanged = nextRoom !== fresh.room;
+            const requestNow = now();
+
+            if (dateOrTimeChanged) {
+              const doctorRow = deps.db
+                .prepare(
+                  `SELECT id, active
+                   FROM doctors
+                   WHERE id = ? AND branch_id = ?`,
+                )
+                .get(fresh.doctor_id, branchId) as
+                | { id: number; active: number }
+                | undefined;
+
+              if (!doctorRow) {
+                throw new AppError(
+                  404,
+                  "DOCTOR_NOT_FOUND",
+                  "Doctor not found in this branch",
+                );
+              }
+
+              if (doctorRow.active !== 1) {
                 throw new AppError(
                   409,
-                  "RESERVATION_HAS_PAYMENT",
-                  "Cannot cancel a reservation that has an active payment",
+                  "DOCTOR_INACTIVE",
+                  "Doctor is inactive and cannot accept new reservations",
+                );
+              }
+
+              const limitCheck = checkReservationDateTimeLimits(
+                nextDate,
+                nextTime,
+                requestNow,
+                pastGraceMinutes,
+              );
+
+              if (limitCheck === "past") {
+                throw new AppError(
+                  400,
+                  "RESERVATION_IN_PAST",
+                  "Reservation date and time cannot be in the past",
+                );
+              }
+
+              if (limitCheck === "too_far_ahead") {
+                throw new AppError(
+                  400,
+                  "RESERVATION_TOO_FAR_AHEAD",
+                  "Reservation date cannot be more than one year ahead",
                 );
               }
             }
 
-            const updatedAt = computeMonotonicNowIso(fresh.updated_at, now);
+            if (dateOrTimeChanged || roomChanged) {
+              const conflict = deps.db
+                .prepare(
+                  `SELECT 1 AS ok
+                   FROM reservations
+                   WHERE doctor_id = ?
+                     AND date = ?
+                     AND time = ?
+                     AND status != 'cancelled'
+                     AND id != ?
+                   LIMIT 1`,
+                )
+                .get(fresh.doctor_id, nextDate, nextTime, reservationId) as
+                | { ok: number }
+                | undefined;
+
+              if (conflict) {
+                throw new AppError(
+                  409,
+                  "SLOT_TAKEN",
+                  "This doctor is already booked for the selected date and time",
+                );
+              }
+            }
+
+            const updatedAt = computeMonotonicNowIso(
+              fresh.updated_at,
+              () => requestNow,
+            );
+
             try {
               deps.db
                 .prepare(
                   `UPDATE reservations
-                   SET status = ?, updated_at = ?
+                   SET patient_name = ?,
+                       phone = ?,
+                       date = ?,
+                       time = ?,
+                       room = ?,
+                       updated_at = ?
                    WHERE id = ? AND branch_id = ?`,
                 )
-                .run(targetStatus, updatedAt, reservationId, branchId);
+                .run(
+                  nextPatientName,
+                  nextPhone,
+                  nextDate,
+                  nextTime,
+                  nextRoom,
+                  updatedAt,
+                  reservationId,
+                  branchId,
+                );
             } catch (err) {
               const mapped = mapReservationDbError(err);
               if (mapped !== null) {
@@ -560,13 +772,12 @@ export function createReservationsRouter(deps: ReservationsRouterDeps): Router {
               deps.db,
               {
                 userId: actorUserId,
-                action: "reservation.status_changed",
+                action: "reservation.updated",
                 entity: "reservation",
                 entityId: String(reservationId),
                 details: {
                   branchId,
-                  from: fresh.status,
-                  to: targetStatus,
+                  changedFields,
                 },
               },
               { timestamp: updatedAt },

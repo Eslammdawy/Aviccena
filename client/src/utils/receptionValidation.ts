@@ -83,6 +83,15 @@ function normalizeText(raw: string): string {
   return normalizeDoctorText(raw);
 }
 
+export function normalizePatientNameClient(raw: string): string {
+  return normalizeText(raw);
+}
+
+export function normalizeRoomClient(raw: string): string | null {
+  const normalized = normalizeText(normalizeArabicDigits(raw));
+  return normalized.length === 0 ? null : normalized;
+}
+
 function checkTextHygiene(
   raw: string,
   messagesSet: {

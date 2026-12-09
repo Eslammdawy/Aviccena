@@ -286,3 +286,214 @@ export const updateReservationStatusRequestSchema = z
     status: reservationStatusSchema,
   })
   .strict();
+
+export const EDITABLE_RESERVATION_DETAIL_KEYS = [
+  "patientName",
+  "phone",
+  "date",
+  "time",
+  "room",
+] as const;
+
+const ALLOWED_PATCH_KEYS = new Set<string>([
+  "branchId",
+  "status",
+  ...EDITABLE_RESERVATION_DETAIL_KEYS,
+]);
+
+export type PatchReservationRequest =
+  | {
+      kind: "status";
+      branchId: number;
+      status: z.infer<typeof reservationStatusSchema>;
+    }
+  | {
+      kind: "details";
+      branchId: number;
+      patientName?: string;
+      phone?: string;
+      date?: string;
+      time?: string;
+      room?: string | null;
+    };
+
+function forwardZodIssues(
+  field: string,
+  issues: readonly z.ZodIssue[],
+  ctx: z.RefinementCtx,
+): void {
+  for (const issue of issues) {
+    ctx.addIssue({
+      ...issue,
+      path: [field, ...issue.path],
+    });
+  }
+}
+
+export const patchReservationRequestSchema: z.ZodType<
+  PatchReservationRequest,
+  z.ZodTypeDef,
+  unknown
+> = z.unknown().transform((raw, ctx): PatchReservationRequest => {
+    if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "Request body must be a JSON object",
+      });
+      return z.NEVER;
+    }
+
+    const record = raw as Record<string, unknown>;
+    const unknownKeys = Object.keys(record).filter(
+      (key) => !ALLOWED_PATCH_KEYS.has(key),
+    );
+    if (unknownKeys.length > 0) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.unrecognized_keys,
+        keys: unknownKeys,
+        message: `Unrecognized key(s) in object: ${unknownKeys.map((k) => `'${k}'`).join(", ")}`,
+      });
+    }
+
+    let parsedBranchId: number | undefined;
+    const branchResult = branchIdNumberSchema.safeParse(record.branchId);
+    if (!branchResult.success) {
+      forwardZodIssues("branchId", branchResult.error.issues, ctx);
+    } else {
+      parsedBranchId = branchResult.data;
+    }
+
+    const hasStatus =
+      Object.prototype.hasOwnProperty.call(record, "status") &&
+      record.status !== undefined;
+    const hasAnyDetailField = EDITABLE_RESERVATION_DETAIL_KEYS.some(
+      (key) =>
+        Object.prototype.hasOwnProperty.call(record, key) &&
+        record[key] !== undefined,
+    );
+
+    if (hasStatus && hasAnyDetailField) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message:
+          "Cannot update reservation status and booking details in the same request",
+      });
+    } else if (!hasStatus && !hasAnyDetailField) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "At least one field to update is required",
+      });
+    }
+
+    if (hasStatus) {
+      const statusResult = reservationStatusSchema.safeParse(record.status);
+      if (!statusResult.success) {
+        forwardZodIssues("status", statusResult.error.issues, ctx);
+      }
+
+      if (
+        unknownKeys.length > 0 ||
+        hasAnyDetailField ||
+        parsedBranchId === undefined ||
+        !statusResult.success
+      ) {
+        return z.NEVER;
+      }
+
+      return {
+        kind: "status",
+        branchId: parsedBranchId,
+        status: statusResult.data,
+      };
+    }
+
+    let hasDetailErrors = false;
+    let patientName: string | undefined;
+    if (
+      Object.prototype.hasOwnProperty.call(record, "patientName") &&
+      record.patientName !== undefined
+    ) {
+      const r = patientNameSchema.safeParse(record.patientName);
+      if (!r.success) {
+        hasDetailErrors = true;
+        forwardZodIssues("patientName", r.error.issues, ctx);
+      } else {
+        patientName = r.data;
+      }
+    }
+
+    let phone: string | undefined;
+    if (
+      Object.prototype.hasOwnProperty.call(record, "phone") &&
+      record.phone !== undefined
+    ) {
+      const r = phoneSchema.safeParse(record.phone);
+      if (!r.success) {
+        hasDetailErrors = true;
+        forwardZodIssues("phone", r.error.issues, ctx);
+      } else {
+        phone = r.data;
+      }
+    }
+
+    let date: string | undefined;
+    if (
+      Object.prototype.hasOwnProperty.call(record, "date") &&
+      record.date !== undefined
+    ) {
+      const r = cairoDateSchema.safeParse(record.date);
+      if (!r.success) {
+        hasDetailErrors = true;
+        forwardZodIssues("date", r.error.issues, ctx);
+      } else {
+        date = r.data;
+      }
+    }
+
+    let time: string | undefined;
+    if (
+      Object.prototype.hasOwnProperty.call(record, "time") &&
+      record.time !== undefined
+    ) {
+      const r = time24hSchema.safeParse(record.time);
+      if (!r.success) {
+        hasDetailErrors = true;
+        forwardZodIssues("time", r.error.issues, ctx);
+      } else {
+        time = r.data;
+      }
+    }
+
+    let room: string | null | undefined;
+    if (
+      Object.prototype.hasOwnProperty.call(record, "room") &&
+      record.room !== undefined
+    ) {
+      const r = reservationRoomSchema.safeParse(record.room);
+      if (!r.success) {
+        hasDetailErrors = true;
+        forwardZodIssues("room", r.error.issues, ctx);
+      } else {
+        room = r.data;
+      }
+    }
+
+    if (
+      unknownKeys.length > 0 ||
+      !hasAnyDetailField ||
+      parsedBranchId === undefined ||
+      hasDetailErrors
+    ) {
+      return z.NEVER;
+    }
+
+    return {
+      kind: "details",
+      branchId: parsedBranchId,
+      ...(patientName !== undefined ? { patientName } : {}),
+      ...(phone !== undefined ? { phone } : {}),
+      ...(date !== undefined ? { date } : {}),
+      ...(time !== undefined ? { time } : {}),
+      ...(room !== undefined ? { room } : {}),
+    };
+  });

@@ -163,6 +163,15 @@ export interface UpdateReservationStatusPayload {
   status: ReservationStatus;
 }
 
+export interface UpdateReservationDetailsPayload {
+  branchId: number;
+  patientName?: string;
+  phone?: string;
+  date?: string;
+  time?: string;
+  room?: string | null;
+}
+
 export type PatientSource = "doctor_referral" | "clinic" | "vezeeta";
 
 export type PaymentMethod = "cash" | "card" | "insurance" | "bank_transfer";

@@ -32,6 +32,7 @@ import {
 import { AddDoctorDialog } from "./reception/AddDoctorDialog";
 import { BookingForm } from "./reception/BookingForm";
 import { DailySchedule } from "./reception/DailySchedule";
+import { EditBookingDialog } from "./reception/EditBookingDialog";
 import { StatusActionDialog } from "./reception/StatusActionDialog";
 import type {
   BookingDraftState,
@@ -63,11 +64,35 @@ function rowHasActionButtons(
 type PendingPostLoadAction =
   | { kind: "new"; reservationId: number }
   | { kind: "find_taken"; doctorId: number; date: string; time: string }
+  | { kind: "edited"; reservationId: number }
+  | { kind: "focus_heading" }
   | null;
+
+type PendingFocusTarget =
+  | {
+      kind: "row";
+      reservationId: number;
+      focusActionButton: boolean;
+    }
+  | {
+      kind: "edit_button";
+      reservationId: number;
+    }
+  | {
+      kind: "heading";
+    }
+  | null;
+
+interface EditTargetState {
+  reservation: Reservation;
+  doctorLabel: string;
+  isDoctorInactive: boolean;
+}
 
 export function ReceptionScreen() {
   const { user, checkSessionNow } = useAuth();
-  const { branchId, registerCleanup, runScopedRequest } = useWorkspaceData();
+  const { branchId, clearSlice, registerCleanup, runScopedRequest } =
+    useWorkspaceData();
 
   const todayCairo = useMemo(() => getCairoTodayDate(), []);
   const initialFilters = useMemo<ScheduleFiltersState>(
@@ -134,16 +159,15 @@ export function ReceptionScreen() {
 
   const [statusDialogRequest, setStatusDialogRequest] =
     useState<StatusDialogRequest | null>(null);
+  const [editTarget, setEditTarget] = useState<EditTargetState | null>(null);
   const [isDialogSubmitting, setIsDialogSubmitting] = useState(false);
   const [dialogError, setDialogError] = useState<string | null>(null);
   const [updatingReservationIds, setUpdatingReservationIds] = useState<
     Set<number>
   >(() => new Set());
 
-  const [pendingFocusTarget, setPendingFocusTarget] = useState<{
-    reservationId: number;
-    focusActionButton: boolean;
-  } | null>(null);
+  const [pendingFocusTarget, setPendingFocusTarget] =
+    useState<PendingFocusTarget>(null);
   const [pendingBookingFocus, setPendingBookingFocus] =
     useState<BookingFieldKey | null>(null);
 
@@ -166,6 +190,9 @@ export function ReceptionScreen() {
   const phoneInputRef = useRef<HTMLInputElement | null>(null);
   const roomInputRef = useRef<HTMLInputElement | null>(null);
   const rowRefs = useRef<Map<number, HTMLLIElement>>(new Map());
+  const editButtonRefs = useRef<Map<number, HTMLButtonElement>>(new Map());
+  const editReturnFocusRef = useRef<HTMLElement | null>(null);
+  const pageHeadingRef = useRef<HTMLHeadingElement | null>(null);
 
   const bookingRefs = useMemo(
     () => ({
@@ -317,6 +344,22 @@ export function ReceptionScreen() {
               kind: "new",
               reservationId: pendingAction.reservationId,
             });
+          } else if (pendingAction.kind === "edited") {
+            const updatedVisible = result.data.some(
+              (item) =>
+                item.id === pendingAction.reservationId &&
+                item.status === "booked",
+            );
+            setPendingFocusTarget(
+              updatedVisible
+                ? {
+                    kind: "edit_button",
+                    reservationId: pendingAction.reservationId,
+                  }
+                : { kind: "heading" },
+            );
+          } else if (pendingAction.kind === "focus_heading") {
+            setPendingFocusTarget({ kind: "heading" });
           } else if (pendingAction.kind === "find_taken") {
             const match = result.data.find(
               (item) =>
@@ -390,6 +433,21 @@ export function ReceptionScreen() {
     }
     const target = pendingFocusTarget;
     setPendingFocusTarget(null);
+
+    if (target.kind === "heading") {
+      pageHeadingRef.current?.focus();
+      return;
+    }
+
+    if (target.kind === "edit_button") {
+      const editBtn = editButtonRefs.current.get(target.reservationId);
+      if (editBtn && editBtn.isConnected && !editBtn.disabled) {
+        editBtn.focus();
+      } else {
+        pageHeadingRef.current?.focus();
+      }
+      return;
+    }
 
     const rowEl = rowRefs.current.get(target.reservationId);
     if (!rowEl) {
@@ -828,6 +886,7 @@ export function ReceptionScreen() {
 
       if (stillHasButtons) {
         setPendingFocusTarget({
+          kind: "row",
           reservationId: updated.id,
           focusActionButton: true,
         });
@@ -840,6 +899,7 @@ export function ReceptionScreen() {
           nextList[Math.max(0, nextList.length - 1)];
         if (nextRow) {
           setPendingFocusTarget({
+            kind: "row",
             reservationId: nextRow.id,
             focusActionButton: false,
           });
@@ -921,7 +981,11 @@ export function ReceptionScreen() {
     <div className="space-y-4 text-start">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <div>
-          <h2 className="text-lg font-semibold text-slate-900">
+          <h2
+            ref={pageHeadingRef}
+            tabIndex={-1}
+            className="text-lg font-semibold text-slate-900 focus:outline-none"
+          >
             {messages.reception.pageTitle}
           </h2>
           <p className="text-sm text-slate-600">
@@ -1011,6 +1075,7 @@ export function ReceptionScreen() {
             selectedRowId={selectedRowId}
             updatingReservationIds={updatingReservationIds}
             rowRefs={rowRefs}
+            editButtonRefs={editButtonRefs}
             onDateChange={updateScheduleDate}
             onShiftDate={(deltaDays) =>
               updateScheduleDate(addDaysToIsoDate(filters.date, deltaDays))
@@ -1041,6 +1106,19 @@ export function ReceptionScreen() {
                 targetStatus,
                 false,
               );
+            }}
+            onOpenEditDialog={(reservation, doctorLabel, isDoctorInactive) => {
+              if (reservation.status !== "booked") {
+                return;
+              }
+              clearBannerIfSuccessOrNotice();
+              editReturnFocusRef.current =
+                editButtonRefs.current.get(reservation.id) ?? null;
+              setEditTarget({
+                reservation,
+                doctorLabel,
+                isDoctorInactive,
+              });
             }}
             onOpenCancelDialog={(reservation, doctorLabel) => {
               clearBannerIfSuccessOrNotice();
@@ -1083,6 +1161,55 @@ export function ReceptionScreen() {
         returnFocusRef={
           addDoctorReturnTarget === "date" ? dateInputRef : undefined
         }
+      />
+
+      <EditBookingDialog
+        reservation={editTarget?.reservation ?? null}
+        doctorLabel={editTarget?.doctorLabel ?? ""}
+        isDoctorInactive={editTarget?.isDoctorInactive ?? false}
+        todayCairo={todayCairo}
+        returnFocusRef={editReturnFocusRef}
+        onClose={() => setEditTarget(null)}
+        onUpdated={(updated) => {
+          clearSlice("billing:doctorBookings");
+          editReturnFocusRef.current =
+            editButtonRefs.current.get(updated.id) ?? pageHeadingRef.current;
+          setEditTarget(null);
+          setBanner({
+            kind: "message",
+            tone: "success",
+            text: messages.reception.notices.bookingUpdated,
+          });
+          pendingPostLoadRef.current = {
+            kind: "edited",
+            reservationId: updated.id,
+          };
+          setScheduleReloadNonce((n) => n + 1);
+        }}
+        onLocked={(message) => {
+          clearSlice("billing:doctorBookings");
+          editReturnFocusRef.current = pageHeadingRef.current;
+          setEditTarget(null);
+          setBanner({
+            kind: "message",
+            tone: "error",
+            text: message,
+          });
+          pendingPostLoadRef.current = { kind: "focus_heading" };
+          setScheduleReloadNonce((n) => n + 1);
+        }}
+        onNotFound={() => {
+          clearSlice("billing:doctorBookings");
+          editReturnFocusRef.current = pageHeadingRef.current;
+          setEditTarget(null);
+          setBanner({
+            kind: "message",
+            tone: "neutral",
+            text: messages.reception.notices.bookingNotFound,
+          });
+          pendingPostLoadRef.current = { kind: "focus_heading" };
+          setScheduleReloadNonce((n) => n + 1);
+        }}
       />
 
       <StatusActionDialog

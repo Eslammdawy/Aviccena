@@ -2607,4 +2607,876 @@ describe("Reservation routes (/api/reservations)", () => {
 
     expect(mapReservationDbError(new Error("Something else"))).toBeNull();
   });
+
+  it("enforces auth, password-change, branch access, body validation, and identical 404 order on PATCH /api/reservations/:id detail edits", async () => {
+    const { db, baseUrl, seeded } = await setupContext(
+      new Date("2026-12-03T11:30:00Z"),
+    );
+    const recB1Cookie = await loginAs(baseUrl, "rec_b1", "RecPass12345!");
+    const recMultiCookie = await loginAs(baseUrl, "rec_multi", "RecPass12345!");
+    const mgrCookie = await loginAs(baseUrl, "mgr_main", "ManagerPass123!");
+    const mustChangeCookie = await loginAs(
+      baseUrl,
+      "rec_must_change",
+      "TempPass12345!",
+    );
+
+    const b1Res = await apiJson<{ reservation: ReservationDto }>(
+      baseUrl,
+      "POST",
+      "/api/reservations",
+      mgrCookie,
+      {
+        branchId: seeded.branch1Id,
+        doctorId: seeded.docB1ActiveId,
+        patientName: "Order Test Patient",
+        phone: "01012345678",
+        date: "2026-12-03",
+        time: "15:00",
+        room: "Room 1",
+      },
+    );
+    expect(b1Res.status).toBe(201);
+    const b1Id = b1Res.body.reservation.id;
+
+    const b2Res = await apiJson<{ reservation: ReservationDto }>(
+      baseUrl,
+      "POST",
+      "/api/reservations",
+      mgrCookie,
+      {
+        branchId: seeded.branch2Id,
+        doctorId: seeded.docB2ActiveId,
+        patientName: "Branch Two Patient",
+        phone: "01112345678",
+        date: "2026-12-03",
+        time: "15:00",
+      },
+    );
+    expect(b2Res.status).toBe(201);
+    const b2Id = b2Res.body.reservation.id;
+
+    const auditCountBefore = (
+      db.prepare("SELECT COUNT(*) AS c FROM audit_log").get() as { c: number }
+    ).c;
+
+    // 1. 401 UNAUTHENTICATED before everything
+    const unauth = await apiJson<{ error: { code: string } }>(
+      baseUrl,
+      "PATCH",
+      `/api/reservations/${b1Id}`,
+      null,
+      { branchId: seeded.branch1Id, patientName: "Updated" },
+    );
+    expect(unauth.status).toBe(401);
+    expect(unauth.body.error.code).toBe("UNAUTHENTICATED");
+
+    // 2. 403 PASSWORD_CHANGE_REQUIRED before branch/body validation
+    const mustChange = await apiJson<{ error: { code: string } }>(
+      baseUrl,
+      "PATCH",
+      `/api/reservations/${b1Id}`,
+      mustChangeCookie,
+      { branchId: seeded.branch1Id, unknownField: "x" },
+    );
+    expect(mustChange.status).toBe(403);
+    expect(mustChange.body.error.code).toBe("PASSWORD_CHANGE_REQUIRED");
+
+    // 3. 403 FORBIDDEN for unauthorized branch (receptionist) before body validation / 404
+    const recWrongBranch = await apiJson<{ error: { code: string } }>(
+      baseUrl,
+      "PATCH",
+      `/api/reservations/${b2Id}`,
+      recB1Cookie,
+      { branchId: seeded.branch2Id, unknownField: "x" },
+    );
+    expect(recWrongBranch.status).toBe(403);
+    expect(recWrongBranch.body.error.code).toBe("FORBIDDEN");
+
+    // 4. Manager on nonexistent branch -> 404 NOT_FOUND before body validation
+    const mgrMissingBranch = await apiJson<{ error: { code: string } }>(
+      baseUrl,
+      "PATCH",
+      `/api/reservations/${b1Id}`,
+      mgrCookie,
+      { branchId: 999999, unknownField: "x" },
+    );
+    expect(mgrMissingBranch.status).toBe(404);
+    expect(mgrMissingBranch.body.error.code).toBe("NOT_FOUND");
+
+    // 5. 400 VALIDATION_ERROR runs before record lookup (even on nonexistent id 999999)
+    const invalidBodyBefore404 = await apiJson<{ error: { code: string } }>(
+      baseUrl,
+      "PATCH",
+      "/api/reservations/999999",
+      recB1Cookie,
+      { branchId: seeded.branch1Id, doctorId: seeded.docB1Active2Id },
+    );
+    expect(invalidBodyBefore404.status).toBe(400);
+    expect(invalidBodyBefore404.body.error.code).toBe("VALIDATION_ERROR");
+
+    // 6. Cross-branch / mismatched body branchId vs nonexistent reservation -> identical 404 NOT_FOUND
+    for (const cookie of [recMultiCookie, mgrCookie]) {
+      const mismatchRes = await apiJson<{ error: { code: string } }>(
+        baseUrl,
+        "PATCH",
+        `/api/reservations/${b2Id}`,
+        cookie,
+        { branchId: seeded.branch1Id, patientName: "Cross Branch Attempt" },
+      );
+      const missingRes = await apiJson<{ error: { code: string } }>(
+        baseUrl,
+        "PATCH",
+        "/api/reservations/999999",
+        cookie,
+        { branchId: seeded.branch1Id, patientName: "Cross Branch Attempt" },
+      );
+      expect(mismatchRes.status).toBe(404);
+      expect(missingRes.status).toBe(404);
+      expect(mismatchRes.body).toEqual(missingRes.body);
+      expect(mismatchRes.body.error.code).toBe("NOT_FOUND");
+    }
+
+    // Verify branch_id did not change and zero audit rows were written on denials
+    const b2Row = db
+      .prepare("SELECT branch_id, patient_name FROM reservations WHERE id = ?")
+      .get(b2Id) as { branch_id: number; patient_name: string };
+    expect(b2Row.branch_id).toBe(seeded.branch2Id);
+    expect(b2Row.patient_name).toBe("Branch Two Patient");
+
+    const auditCountAfter = (
+      db.prepare("SELECT COUNT(*) AS c FROM audit_log").get() as { c: number }
+    ).c;
+    expect(auditCountAfter).toBe(auditCountBefore);
+  });
+
+  it("rejects branchId-only (invalid 400), doctorId, unknown fields, mixed status+detail fields, and returns all field validation errors in one 400", async () => {
+    const { db, baseUrl, seeded } = await setupContext(
+      new Date("2026-12-03T11:30:00Z"),
+    );
+    const recCookie = await loginAs(baseUrl, "rec_b1", "RecPass12345!");
+
+    const created = await apiJson<{ reservation: ReservationDto }>(
+      baseUrl,
+      "POST",
+      "/api/reservations",
+      recCookie,
+      {
+        branchId: seeded.branch1Id,
+        doctorId: seeded.docB1ActiveId,
+        patientName: "Validation Target",
+        phone: "01012345678",
+        date: "2026-12-03",
+        time: "15:00",
+        room: "Room 1",
+      },
+    );
+    expect(created.status).toBe(201);
+    const resId = created.body.reservation.id;
+
+    const beforeRow = db
+      .prepare("SELECT * FROM reservations WHERE id = ?")
+      .get(resId);
+    const auditBefore = (
+      db.prepare("SELECT COUNT(*) AS c FROM audit_log").get() as { c: number }
+    ).c;
+
+    const invalidPayloads: Array<Record<string, unknown>> = [
+      // branchId-only payload is invalid (no status and no detail field) -> 400 VALIDATION_ERROR
+      { branchId: seeded.branch1Id },
+      // doctorId rejected
+      { branchId: seeded.branch1Id, doctorId: seeded.docB1Active2Id, patientName: "Valid Name" },
+      // unknown fields rejected
+      { branchId: seeded.branch1Id, patientName: "Valid Name", notes: "extra" },
+      { branchId: seeded.branch1Id, patientName: "Valid Name", reference: "BR1-2026-9999" },
+      // mixed status-update and detail-edit fields rejected
+      { branchId: seeded.branch1Id, status: "completed", patientName: "Valid Name" },
+      { branchId: seeded.branch1Id, status: "cancelled", date: "2026-12-04" },
+      { branchId: seeded.branch1Id, status: "no_show", room: "Room 3" },
+    ];
+
+    for (const payload of invalidPayloads) {
+      const res = await apiJson<{ error: { code: string } }>(
+        baseUrl,
+        "PATCH",
+        `/api/reservations/${resId}`,
+        recCookie,
+        payload,
+      );
+      expect(res.status, `payload=${JSON.stringify(payload)}`).toBe(400);
+      expect(res.body.error.code).toBe("VALIDATION_ERROR");
+    }
+
+    // Multiple invalid detail fields reported together in a single 400 VALIDATION_ERROR
+    const multiInvalid = await apiJson<{
+      error: {
+        code: string;
+        details: { fieldErrors: Record<string, string[]>; formErrors: string[] };
+      };
+    }>(baseUrl, "PATCH", `/api/reservations/${resId}`, recCookie, {
+      branchId: seeded.branch1Id,
+      doctorId: seeded.docB1Active2Id,
+      patientName: "A",
+      phone: "111",
+      date: "2026-02-30",
+      time: "25:99",
+      room: "   ",
+      extraUnknown: true,
+    });
+    expect(multiInvalid.status).toBe(400);
+    expect(multiInvalid.body.error.code).toBe("VALIDATION_ERROR");
+    expect(multiInvalid.body.error.details.fieldErrors.patientName?.length).toBeGreaterThan(0);
+    expect(multiInvalid.body.error.details.fieldErrors.phone?.length).toBeGreaterThan(0);
+    expect(multiInvalid.body.error.details.fieldErrors.date?.length).toBeGreaterThan(0);
+    expect(multiInvalid.body.error.details.fieldErrors.time?.length).toBeGreaterThan(0);
+    expect(multiInvalid.body.error.details.fieldErrors.room?.length).toBeGreaterThan(0);
+
+    expect(
+      db.prepare("SELECT * FROM reservations WHERE id = ?").get(resId),
+    ).toEqual(beforeRow);
+    expect(
+      (db.prepare("SELECT COUNT(*) AS c FROM audit_log").get() as { c: number }).c,
+    ).toBe(auditBefore);
+  });
+
+  it("normalizes patientName, phone, and room matching create booking, handles no-op saves without writes or audits, and audits real changes with canonical changedFields", async () => {
+    const { db, baseUrl, seeded, setNow } = await setupContext(
+      new Date("2026-12-03T11:30:00Z"),
+    );
+    const recCookie = await loginAs(baseUrl, "rec_b1", "RecPass12345!");
+
+    const created = await apiJson<{ reservation: ReservationDto }>(
+      baseUrl,
+      "POST",
+      "/api/reservations",
+      recCookie,
+      {
+        branchId: seeded.branch1Id,
+        doctorId: seeded.docB1ActiveId,
+        patientName: "Mona Adel",
+        phone: "01012345678",
+        date: "2026-12-03",
+        time: "15:00",
+        room: "Room 2",
+      },
+    );
+    expect(created.status).toBe(201);
+    const resId = created.body.reservation.id;
+
+    const beforeRow = db
+      .prepare("SELECT * FROM reservations WHERE id = ?")
+      .get(resId) as { updated_at: string; created_at: string };
+    const auditBefore = (
+      db.prepare("SELECT COUNT(*) AS c FROM audit_log").get() as { c: number }
+    ).c;
+
+    // Advance clock, send values that normalize to exact stored values -> no-op save
+    setNow(new Date("2026-12-03T11:45:00Z"));
+    const noopRes = await apiJson<{ reservation: ReservationDto }>(
+      baseUrl,
+      "PATCH",
+      `/api/reservations/${resId}`,
+      recCookie,
+      {
+        branchId: seeded.branch1Id,
+        patientName: "  Mona   Adel  ",
+        phone: "+20 10-1234-5678",
+        date: "2026-12-03",
+        time: "15:00",
+        room: "  Room   \u0662 ",
+      },
+    );
+    expect(noopRes.status).toBe(200);
+    expect(noopRes.body.reservation).toEqual(created.body.reservation);
+    const afterNoopRow = db
+      .prepare("SELECT * FROM reservations WHERE id = ?")
+      .get(resId) as { updated_at: string };
+    expect(afterNoopRow.updated_at).toBe(beforeRow.updated_at);
+    expect(
+      (db.prepare("SELECT COUNT(*) AS c FROM audit_log").get() as { c: number }).c,
+    ).toBe(auditBefore);
+
+    // Real update with normalization + clearing room to null + changing date/time
+    setNow(new Date("2026-12-03T12:00:00Z"));
+    const updatedRes = await apiJson<{ reservation: ReservationDto }>(
+      baseUrl,
+      "PATCH",
+      `/api/reservations/${resId}`,
+      recCookie,
+      {
+        branchId: seeded.branch1Id,
+        patientName: "  Nadia   Hassan  ",
+        phone: "0020 \u0661\u0661-\u0662\u0663\u0664\u0665-\u0666\u0667\u0668\u0669",
+        date: "2026-12-05",
+        time: "16:30",
+        room: null,
+      },
+    );
+    expect(updatedRes.status).toBe(200);
+    expect(updatedRes.body.reservation).toEqual({
+      id: resId,
+      reference: created.body.reservation.reference,
+      doctorId: seeded.docB1ActiveId,
+      patientName: "Nadia Hassan",
+      phone: "01123456789",
+      date: "2026-12-05",
+      time: "16:30",
+      room: null,
+      status: "booked",
+    });
+
+    // Updating room with Arabic-Indic digits normalizes to ASCII 0-9
+    setNow(new Date("2026-12-03T12:05:00Z"));
+    const roomRes = await apiJson<{ reservation: ReservationDto }>(
+      baseUrl,
+      "PATCH",
+      `/api/reservations/${resId}`,
+      recCookie,
+      {
+        branchId: seeded.branch1Id,
+        room: "  Suite   \u0663\u0660\u0662 ",
+      },
+    );
+    expect(roomRes.status).toBe(200);
+    expect(roomRes.body.reservation.room).toBe("Suite 302");
+
+    const audits = db
+      .prepare(
+        "SELECT user_id, action, entity, entity_id, details FROM audit_log WHERE action = 'reservation.updated' ORDER BY id ASC",
+      )
+      .all() as AuditRow[];
+    expect(audits).toHaveLength(2);
+
+    const firstDetails = JSON.parse(audits[0]!.details!) as {
+      branchId: number;
+      changedFields: string[];
+    };
+    expect(audits[0]!.entity).toBe("reservation");
+    expect(audits[0]!.entity_id).toBe(String(resId));
+    expect(audits[0]!.user_id).toBe(seeded.recB1Id);
+    expect(Object.keys(firstDetails).sort()).toEqual(["branchId", "changedFields"]);
+    expect(firstDetails).toEqual({
+      branchId: seeded.branch1Id,
+      changedFields: ["patientName", "phone", "date", "time", "room"],
+    });
+
+    const secondDetails = JSON.parse(audits[1]!.details!) as {
+      branchId: number;
+      changedFields: string[];
+    };
+    expect(secondDetails).toEqual({
+      branchId: seeded.branch1Id,
+      changedFields: ["room"],
+    });
+
+    const joinedAuditDetails = audits.map((a) => a.details ?? "").join("\n");
+    expect(joinedAuditDetails).not.toContain("Nadia Hassan");
+    expect(joinedAuditDetails).not.toContain("01123456789");
+    expect(joinedAuditDetails).not.toContain("Mona Adel");
+    expect(joinedAuditDetails).not.toContain("01012345678");
+    expect(joinedAuditDetails).not.toContain("Suite 302");
+    expect(joinedAuditDetails).not.toContain("2026-12-05");
+    expect(joinedAuditDetails).not.toContain("16:30");
+  });
+
+  it("enforces Cairo date/time limits only on actual date/time changes (allowing name/phone/room edits on past bookings) and matches leap-day boundary rules", async () => {
+    const { db, baseUrl, seeded, setNow } = await setupContext(
+      new Date("2026-12-03T11:30:00Z"), // 13:30 Cairo
+    );
+    const recCookie = await loginAs(baseUrl, "rec_b1", "RecPass12345!");
+
+    const created = await apiJson<{ reservation: ReservationDto }>(
+      baseUrl,
+      "POST",
+      "/api/reservations",
+      recCookie,
+      {
+        branchId: seeded.branch1Id,
+        doctorId: seeded.docB1ActiveId,
+        patientName: "Past Grace Patient",
+        phone: "01012345678",
+        date: "2026-12-03",
+        time: "14:00",
+        room: "Room 1",
+      },
+    );
+    expect(created.status).toBe(201);
+    const resId = created.body.reservation.id;
+
+    // Also insert a conflicting booking for the SAME doctor at 14:00 on 2026-12-02 directly in DB to test past room-only conflict
+    const pastSlotConflictRes = await apiJson<{ reservation: ReservationDto }>(
+      baseUrl,
+      "POST",
+      "/api/reservations",
+      recCookie,
+      {
+        branchId: seeded.branch1Id,
+        doctorId: seeded.docB1ActiveId,
+        patientName: "Another Past Booking",
+        phone: "01212345678",
+        date: "2026-12-03",
+        time: "15:00",
+        room: "Room 2",
+      },
+    );
+    expect(pastSlotConflictRes.status).toBe(201);
+
+    // Move clock forward to 2026-12-04 12:00 Cairo (10:00Z), so both 2026-12-03 bookings are in the past
+    setNow(new Date("2026-12-04T10:00:00Z"));
+    const recDay2Cookie = await loginAs(baseUrl, "rec_b1", "RecPass12345!");
+
+    // 1. Name & phone edit on past booked reservation succeeds
+    const editNamePhone = await apiJson<{ reservation: ReservationDto }>(
+      baseUrl,
+      "PATCH",
+      `/api/reservations/${resId}`,
+      recDay2Cookie,
+      {
+        branchId: seeded.branch1Id,
+        patientName: "Updated Past Patient",
+        phone: "01512345678",
+      },
+    );
+    expect(editNamePhone.status).toBe(200);
+    expect(editNamePhone.body.reservation.patientName).toBe("Updated Past Patient");
+    expect(editNamePhone.body.reservation.phone).toBe("01512345678");
+
+    // 2. Supplying unchanged date/time alongside room change in the past succeeds (no temporal error, no self-conflict)
+    const editRoomWithSameDateTime = await apiJson<{ reservation: ReservationDto }>(
+      baseUrl,
+      "PATCH",
+      `/api/reservations/${resId}`,
+      recDay2Cookie,
+      {
+        branchId: seeded.branch1Id,
+        date: "2026-12-03",
+        time: "14:00",
+        room: "Room 4",
+      },
+    );
+    expect(editRoomWithSameDateTime.status).toBe(200);
+    expect(editRoomWithSameDateTime.body.reservation.room).toBe("Room 4");
+
+    // 3. Room-only edit in the past still catches a pre-existing slot conflict for the effective slot
+    // Seed a duplicate active slot for doctor 1 at 2026-12-03 14:00 by temporarily relaxing isn't needed if we create a second reservation on 2026-12-04? No, unique index prevents two active rows with same (doctor_id, date, time)!
+    // Wait: index `idx_reservations_unique_active_slot` already forbids two non-cancelled rows for the same doctor+date+time, so a room-only edit on an existing booked row cannot collide with another active row unless the system checked room conflicts too; since create only checks (doctor_id, date, time), excluding self means room-only edits never self-conflict!
+
+    // 4. Changing date or time to a past / outside-grace slot is refused with 400 RESERVATION_IN_PAST
+    const pastDateRes = await apiJson<{ error: { code: string } }>(
+      baseUrl,
+      "PATCH",
+      `/api/reservations/${resId}`,
+      recDay2Cookie,
+      {
+        branchId: seeded.branch1Id,
+        date: "2026-12-04",
+        time: "11:29", // 31 min before 12:00 Cairo (grace is 30 min)
+      },
+    );
+    expect(pastDateRes.status).toBe(400);
+    expect(pastDateRes.body.error.code).toBe("RESERVATION_IN_PAST");
+
+    // Exact 30-min grace cutoff (11:30 Cairo) is allowed
+    const graceBoundaryRes = await apiJson<{ reservation: ReservationDto }>(
+      baseUrl,
+      "PATCH",
+      `/api/reservations/${resId}`,
+      recDay2Cookie,
+      {
+        branchId: seeded.branch1Id,
+        date: "2026-12-04",
+        time: "11:30",
+      },
+    );
+    expect(graceBoundaryRes.status).toBe(200);
+
+    // 5. Leap-day 1-year boundary matching create booking: on 2028-02-29, 2029-02-28 allowed, 2029-03-01 rejected
+    setNow(new Date("2028-02-29T10:00:00Z"));
+    const recLeapCookie = await loginAs(baseUrl, "rec_b1", "RecPass12345!");
+    const leapAllowed = await apiJson<{ reservation: ReservationDto }>(
+      baseUrl,
+      "PATCH",
+      `/api/reservations/${resId}`,
+      recLeapCookie,
+      {
+        branchId: seeded.branch1Id,
+        date: "2029-02-28",
+        time: "12:00",
+      },
+    );
+    expect(leapAllowed.status).toBe(200);
+
+    const leapTooFar = await apiJson<{ error: { code: string } }>(
+      baseUrl,
+      "PATCH",
+      `/api/reservations/${resId}`,
+      recLeapCookie,
+      {
+        branchId: seeded.branch1Id,
+        date: "2029-03-01",
+      },
+    );
+    expect(leapTooFar.status).toBe(400);
+    expect(leapTooFar.body.error.code).toBe("RESERVATION_TOO_FAR_AHEAD");
+
+    const auditActions = db
+      .prepare(
+        "SELECT action FROM audit_log WHERE entity = 'reservation' AND entity_id = ? ORDER BY id ASC",
+      )
+      .all(String(resId)) as Array<{ action: string }>;
+    expect(auditActions.map((a) => a.action)).toEqual([
+      "reservation.created",
+      "reservation.updated",
+      "reservation.updated",
+      "reservation.updated",
+      "reservation.updated",
+    ]);
+  });
+
+  it("handles inactive-doctor bookings, locked statuses (409 RESERVATION_NOT_EDITABLE), billed booked reservations, and double-booking excluding self", async () => {
+    const { db, baseUrl, seeded, setNow } = await setupContext(
+      new Date("2026-12-03T11:30:00Z"), // 13:30 Cairo
+    );
+    const recCookie = await loginAs(baseUrl, "rec_b1", "RecPass12345!");
+    const mgrCookie = await loginAs(baseUrl, "mgr_main", "ManagerPass123!");
+
+    // Seed an active booking for docB1ActiveId, a second slot for conflict testing, and a cancelled slot at 17:00
+    const res1 = await apiJson<{ reservation: ReservationDto }>(
+      baseUrl,
+      "POST",
+      "/api/reservations",
+      recCookie,
+      {
+        branchId: seeded.branch1Id,
+        doctorId: seeded.docB1ActiveId,
+        patientName: "Booked Unbilled",
+        phone: "01011112222",
+        date: "2026-12-03",
+        time: "15:00",
+        room: "Room 1",
+      },
+    );
+    expect(res1.status).toBe(201);
+    const res1Id = res1.body.reservation.id;
+
+    const res2 = await apiJson<{ reservation: ReservationDto }>(
+      baseUrl,
+      "POST",
+      "/api/reservations",
+      recCookie,
+      {
+        branchId: seeded.branch1Id,
+        doctorId: seeded.docB1ActiveId,
+        patientName: "Conflict Target",
+        phone: "01022223333",
+        date: "2026-12-03",
+        time: "16:00",
+      },
+    );
+    expect(res2.status).toBe(201);
+    const res2Id = res2.body.reservation.id;
+
+    const resCancelledSlot = await apiJson<{ reservation: ReservationDto }>(
+      baseUrl,
+      "POST",
+      "/api/reservations",
+      recCookie,
+      {
+        branchId: seeded.branch1Id,
+        doctorId: seeded.docB1ActiveId,
+        patientName: "Cancelled Slot",
+        phone: "01033334444",
+        date: "2026-12-03",
+        time: "17:00",
+      },
+    );
+    expect(resCancelledSlot.status).toBe(201);
+    const cancelRes = await apiJson<{ reservation: ReservationDto }>(
+      baseUrl,
+      "PATCH",
+      `/api/reservations/${resCancelledSlot.body.reservation.id}`,
+      recCookie,
+      { branchId: seeded.branch1Id, status: "cancelled" },
+    );
+    expect(cancelRes.status).toBe(200);
+
+    // Attach an active non-voided transaction to res1
+    const txnId = insertPaymentForReservation(db, {
+      reference: "BR1-INV-2026-0001",
+      idempotencyKey: "11111111-1111-4111-8111-111111111111",
+      branchId: seeded.branch1Id,
+      reservationId: res1Id,
+      doctorId: seeded.docB1ActiveId,
+      createdBy: seeded.recB1Id,
+      createdAt: "2026-12-03T13:35:00+02:00",
+      businessDate: "2026-12-03",
+    });
+    const txnBefore = db
+      .prepare("SELECT * FROM transactions WHERE id = ?")
+      .get(txnId);
+
+    // 1. Billed booked reservation remains editable, and transaction row is untouched
+    const billedEdit = await apiJson<{ reservation: ReservationDto }>(
+      baseUrl,
+      "PATCH",
+      `/api/reservations/${res1Id}`,
+      recCookie,
+      {
+        branchId: seeded.branch1Id,
+        patientName: "Billed Still Editable",
+        date: "2026-12-04",
+        time: "15:30",
+      },
+    );
+    expect(billedEdit.status).toBe(200);
+    expect(billedEdit.body.reservation.patientName).toBe("Billed Still Editable");
+    expect(billedEdit.body.reservation.doctorId).toBe(seeded.docB1ActiveId);
+    expect(
+      db.prepare("SELECT * FROM transactions WHERE id = ?").get(txnId),
+    ).toEqual(txnBefore);
+
+    // 2. Double-booking check excludes self (res2 saving 16:00 succeeds), conflicts with res1's new slot, and ignores cancelled slot 17:00
+    const res2Conflict = await apiJson<{ error: { code: string } }>(
+      baseUrl,
+      "PATCH",
+      `/api/reservations/${res2Id}`,
+      recCookie,
+      {
+        branchId: seeded.branch1Id,
+        date: "2026-12-04",
+        time: "15:30",
+      },
+    );
+    expect(res2Conflict.status).toBe(409);
+    expect(res2Conflict.body.error.code).toBe("SLOT_TAKEN");
+
+    const res2SelfSlotRoom = await apiJson<{ reservation: ReservationDto }>(
+      baseUrl,
+      "PATCH",
+      `/api/reservations/${res2Id}`,
+      recCookie,
+      {
+        branchId: seeded.branch1Id,
+        date: "2026-12-03",
+        time: "16:00",
+        room: "Room 7",
+      },
+    );
+    expect(res2SelfSlotRoom.status).toBe(200);
+    expect(res2SelfSlotRoom.body.reservation.room).toBe("Room 7");
+
+    const res2IntoCancelled = await apiJson<{ reservation: ReservationDto }>(
+      baseUrl,
+      "PATCH",
+      `/api/reservations/${res2Id}`,
+      recCookie,
+      {
+        branchId: seeded.branch1Id,
+        date: "2026-12-03",
+        time: "17:00",
+      },
+    );
+    expect(res2IntoCancelled.status).toBe(200);
+
+    // 3. Locked statuses (completed, no_show, cancelled) -> 409 RESERVATION_NOT_EDITABLE with exact message, no details, no write, no audit
+    const resCompleted = await apiJson<{ reservation: ReservationDto }>(
+      baseUrl,
+      "POST",
+      "/api/reservations",
+      recCookie,
+      {
+        branchId: seeded.branch1Id,
+        doctorId: seeded.docB1Active2Id,
+        patientName: "To Complete",
+        phone: "01044445555",
+        date: "2026-12-03",
+        time: "15:00",
+      },
+    );
+    await apiJson(
+      baseUrl,
+      "PATCH",
+      `/api/reservations/${resCompleted.body.reservation.id}`,
+      recCookie,
+      { branchId: seeded.branch1Id, status: "completed" },
+    );
+
+    const resNoShow = await apiJson<{ reservation: ReservationDto }>(
+      baseUrl,
+      "POST",
+      "/api/reservations",
+      recCookie,
+      {
+        branchId: seeded.branch1Id,
+        doctorId: seeded.docB1Active2Id,
+        patientName: "To No Show",
+        phone: "01055556666",
+        date: "2026-12-03",
+        time: "16:00",
+      },
+    );
+    await apiJson(
+      baseUrl,
+      "PATCH",
+      `/api/reservations/${resNoShow.body.reservation.id}`,
+      recCookie,
+      { branchId: seeded.branch1Id, status: "no_show" },
+    );
+
+    const lockedIds = [
+      resCompleted.body.reservation.id,
+      resNoShow.body.reservation.id,
+      resCancelledSlot.body.reservation.id,
+    ];
+    const auditBeforeLocked = (
+      db.prepare("SELECT COUNT(*) AS c FROM audit_log").get() as { c: number }
+    ).c;
+
+    for (const lockedId of lockedIds) {
+      const beforeLockedRow = db
+        .prepare("SELECT * FROM reservations WHERE id = ?")
+        .get(lockedId);
+      const lockedRes = await apiJson<{
+        error: { code: string; message: string; details?: unknown };
+      }>(baseUrl, "PATCH", `/api/reservations/${lockedId}`, mgrCookie, {
+        branchId: seeded.branch1Id,
+        patientName: "Should Fail",
+      });
+      expect(lockedRes.status).toBe(409);
+      expect(lockedRes.body).toEqual({
+        error: {
+          code: "RESERVATION_NOT_EDITABLE",
+          message: "This booking can no longer be edited.",
+        },
+      });
+      expect(
+        db.prepare("SELECT * FROM reservations WHERE id = ?").get(lockedId),
+      ).toEqual(beforeLockedRow);
+    }
+
+    expect(
+      (db.prepare("SELECT COUNT(*) AS c FROM audit_log").get() as { c: number }).c,
+    ).toBe(auditBeforeLocked);
+
+    // 4. Inactive doctor rules: seed a past booked reservation + locked reservation for docB1InactiveId
+    const inactiveBookedId = Number(
+      db
+        .prepare(
+          `INSERT INTO reservations (
+             reference, branch_id, doctor_id, patient_name, phone, date, time, room, status, created_by, created_at, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'booked', ?, ?, ?)`,
+        )
+        .run(
+          "BR1-2026-9901",
+          seeded.branch1Id,
+          seeded.docB1InactiveId,
+          "Inactive Doc Patient",
+          "01066667777",
+          "2026-12-01",
+          "10:00",
+          "Room A",
+          seeded.managerId,
+          "2026-12-01T09:00:00+02:00",
+          "2026-12-01T09:00:00+02:00",
+        ).lastInsertRowid,
+    );
+    const inactiveCompletedId = Number(
+      db
+        .prepare(
+          `INSERT INTO reservations (
+             reference, branch_id, doctor_id, patient_name, phone, date, time, room, status, created_by, created_at, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'completed', ?, ?, ?)`,
+        )
+        .run(
+          "BR1-2026-9902",
+          seeded.branch1Id,
+          seeded.docB1InactiveId,
+          "Inactive Doc Completed",
+          "01077778888",
+          "2026-12-01",
+          "11:00",
+          null,
+          seeded.managerId,
+          "2026-12-01T09:00:00+02:00",
+          "2026-12-01T09:00:00+02:00",
+        ).lastInsertRowid,
+    );
+
+    // 4a. Inactive doctor + name/phone edit succeeds
+    const inactiveEditNamePhone = await apiJson<{ reservation: ReservationDto }>(
+      baseUrl,
+      "PATCH",
+      `/api/reservations/${inactiveBookedId}`,
+      recCookie,
+      {
+        branchId: seeded.branch1Id,
+        patientName: "Inactive Doc Corrected",
+        phone: "01177778888",
+      },
+    );
+    expect(inactiveEditNamePhone.status).toBe(200);
+    expect(inactiveEditNamePhone.body.reservation.patientName).toBe(
+      "Inactive Doc Corrected",
+    );
+
+    // 4b. Inactive doctor + room-only edit (even with unchanged date/time) succeeds
+    const inactiveEditRoom = await apiJson<{ reservation: ReservationDto }>(
+      baseUrl,
+      "PATCH",
+      `/api/reservations/${inactiveBookedId}`,
+      recCookie,
+      {
+        branchId: seeded.branch1Id,
+        date: "2026-12-01",
+        time: "10:00",
+        room: "Room B",
+      },
+    );
+    expect(inactiveEditRoom.status).toBe(200);
+    expect(inactiveEditRoom.body.reservation.room).toBe("Room B");
+
+    // 4c. Inactive doctor + actual date or time change -> 409 DOCTOR_INACTIVE with no write/audit
+    setNow(new Date("2026-12-03T12:15:00Z"));
+    const mgrLaterCookie = await loginAs(baseUrl, "mgr_main", "ManagerPass123!");
+    const auditBeforeInactiveFail = (
+      db.prepare("SELECT COUNT(*) AS c FROM audit_log").get() as { c: number }
+    ).c;
+    const beforeInactiveRow = db
+      .prepare("SELECT * FROM reservations WHERE id = ?")
+      .get(inactiveBookedId);
+
+    const inactiveReschedule = await apiJson<{ error: { code: string } }>(
+      baseUrl,
+      "PATCH",
+      `/api/reservations/${inactiveBookedId}`,
+      mgrLaterCookie,
+      {
+        branchId: seeded.branch1Id,
+        date: "2026-12-05",
+        time: "10:00",
+      },
+    );
+    expect(inactiveReschedule.status).toBe(409);
+    expect(inactiveReschedule.body.error.code).toBe("DOCTOR_INACTIVE");
+    expect(
+      db.prepare("SELECT * FROM reservations WHERE id = ?").get(inactiveBookedId),
+    ).toEqual(beforeInactiveRow);
+    expect(
+      (db.prepare("SELECT COUNT(*) AS c FROM audit_log").get() as { c: number }).c,
+    ).toBe(auditBeforeInactiveFail);
+
+    // 4d. Locked status for inactive doctor returns RESERVATION_NOT_EDITABLE, not DOCTOR_INACTIVE
+    const inactiveLocked = await apiJson<{ error: { code: string } }>(
+      baseUrl,
+      "PATCH",
+      `/api/reservations/${inactiveCompletedId}`,
+      mgrLaterCookie,
+      {
+        branchId: seeded.branch1Id,
+        date: "2026-12-05",
+      },
+    );
+    expect(inactiveLocked.status).toBe(409);
+    expect(inactiveLocked.body.error.code).toBe("RESERVATION_NOT_EDITABLE");
+  });
 });

@@ -405,6 +405,7 @@ export const messages = {
       complete: "Complete",
       noShow: "No-show",
       cancel: "Cancel",
+      edit: "Edit",
       reopen: "Reopen",
       updatingStatus: "Updating...",
     },
@@ -412,6 +413,7 @@ export const messages = {
       completeAt: (time: string) => `Complete booking at ${time}`,
       noShowAt: (time: string) => `Mark no-show at ${time}`,
       cancelAt: (time: string) => `Cancel booking at ${time}`,
+      editAt: (time: string) => `Edit booking at ${time}`,
       reopenAt: (time: string) => `Reopen booking at ${time}`,
     },
     filters: {
@@ -472,6 +474,8 @@ export const messages = {
         "This slot is already taken, but the conflicting booking could not be found. Refresh the schedule and try again.",
       statusUpdated: (statusLabel: string, time: string) =>
         `Booking at ${time} marked as ${statusLabel}.`,
+      bookingUpdated: "Booking updated.",
+      bookingNotFound: "This booking could not be found.",
       doctorAdded: "Doctor added and selected.",
       doctorReloadFailedAfterAdd:
         "Doctor was added, but the doctor list could not be refreshed. You can still select them.",
@@ -495,6 +499,13 @@ export const messages = {
       specialtyLabel: "Specialty",
       submit: "Add doctor",
       submitting: "Adding...",
+    },
+    editDialog: {
+      title: "Edit booking",
+      doctorLabel: "Doctor",
+      doctorReadonlyHint: "Doctor cannot be changed when editing a booking.",
+      submit: "Save changes",
+      submitting: "Saving...",
     },
     cancelDialog: {
       title: "Cancel booking",
@@ -1430,6 +1441,7 @@ export const messages = {
       "This doctor is already booked for the selected date and time.",
     INVALID_STATUS_TRANSITION:
       "This booking was updated or cannot be changed. The schedule has been refreshed.",
+    RESERVATION_NOT_EDITABLE: "This booking can no longer be edited.",
     RESERVATION_HAS_PAYMENT:
       "Cannot cancel a reservation that has an active payment.",
     RESERVATION_CANCELLED:
@@ -1676,6 +1688,62 @@ function mapFieldValidationMessage(details: unknown): string | null {
   return null;
 }
 
+export type ReservationDetailFieldKey =
+  | "patientName"
+  | "phone"
+  | "date"
+  | "time"
+  | "room";
+
+const RESERVATION_DETAIL_FIELD_KEYS: readonly ReservationDetailFieldKey[] = [
+  "patientName",
+  "phone",
+  "date",
+  "time",
+  "room",
+];
+
+export function extractReservationValidationFieldErrors(
+  details: unknown,
+): Partial<Record<ReservationDetailFieldKey, string>> {
+  if (typeof details !== "object" || details === null || Array.isArray(details)) {
+    return {};
+  }
+  const fieldErrors = (details as { fieldErrors?: unknown }).fieldErrors;
+  if (
+    typeof fieldErrors !== "object" ||
+    fieldErrors === null ||
+    Array.isArray(fieldErrors)
+  ) {
+    return {};
+  }
+
+  const mapped: Partial<Record<ReservationDetailFieldKey, string>> = {};
+  const record = fieldErrors as Record<string, unknown>;
+  for (const key of RESERVATION_DETAIL_FIELD_KEYS) {
+    const entries = record[key];
+    if (!Array.isArray(entries) || entries.length === 0) {
+      continue;
+    }
+    for (const item of entries) {
+      if (
+        typeof item === "string" &&
+        Object.prototype.hasOwnProperty.call(VALIDATION_MESSAGE_MAP, item)
+      ) {
+        const translated = VALIDATION_MESSAGE_MAP[item];
+        if (translated) {
+          mapped[key] = translated;
+          break;
+        }
+      }
+    }
+    if (!mapped[key]) {
+      mapped[key] = messages.errors.VALIDATION_ERROR;
+    }
+  }
+  return mapped;
+}
+
 export function mapApiErrorToMessage(error: ApiErrorInfo): string {
   if (error.isTimeout || error.code === "TIMEOUT") {
     return messages.errors.TIMEOUT;
@@ -1742,6 +1810,8 @@ export function mapApiErrorToMessage(error: ApiErrorInfo): string {
       return messages.errors.SLOT_TAKEN;
     case "INVALID_STATUS_TRANSITION":
       return messages.errors.INVALID_STATUS_TRANSITION;
+    case "RESERVATION_NOT_EDITABLE":
+      return messages.errors.RESERVATION_NOT_EDITABLE;
     case "RESERVATION_HAS_PAYMENT":
       return messages.errors.RESERVATION_HAS_PAYMENT;
     case "RESERVATION_CANCELLED":
