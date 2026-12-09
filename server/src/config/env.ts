@@ -27,6 +27,9 @@ export const MAX_CONFIGURABLE_TRANSACTION_AMOUNT_EGP = 1_000_000_000;
 export const DEFAULT_RECEPTIONIST_HISTORY_DAYS = 7;
 export const MIN_RECEPTIONIST_HISTORY_DAYS = 1;
 export const MAX_RECEPTIONIST_HISTORY_DAYS = 31;
+export const DEFAULT_EXPORT_MAX_DURATION_SECONDS = 60;
+export const MIN_EXPORT_MAX_DURATION_SECONDS = 1;
+export const MAX_EXPORT_MAX_DURATION_SECONDS = 600;
 
 export function parseAllowedOrigins(
   raw: string | undefined,
@@ -203,6 +206,32 @@ export function parseReceptionistHistoryDays(raw: string | undefined): number {
   return days;
 }
 
+export function parseExportMaxDurationSeconds(raw: string | undefined): number {
+  if (raw === undefined) {
+    return DEFAULT_EXPORT_MAX_DURATION_SECONDS;
+  }
+
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    throw new Error(
+      `EXPORT_MAX_DURATION_SECONDS must be an integer between ${MIN_EXPORT_MAX_DURATION_SECONDS} and ${MAX_EXPORT_MAX_DURATION_SECONDS}`,
+    );
+  }
+
+  const seconds = Number(trimmed);
+  if (
+    !Number.isSafeInteger(seconds) ||
+    seconds < MIN_EXPORT_MAX_DURATION_SECONDS ||
+    seconds > MAX_EXPORT_MAX_DURATION_SECONDS
+  ) {
+    throw new Error(
+      `EXPORT_MAX_DURATION_SECONDS must be an integer between ${MIN_EXPORT_MAX_DURATION_SECONDS} and ${MAX_EXPORT_MAX_DURATION_SECONDS}`,
+    );
+  }
+
+  return seconds;
+}
+
 const baseEnvSchema = z.object({
   NODE_ENV: z
     .enum(["development", "test", "production"])
@@ -251,6 +280,7 @@ const baseEnvSchema = z.object({
   RESERVATION_PAST_GRACE_MINUTES: z.string().optional(),
   MAX_TRANSACTION_AMOUNT_EGP: z.string().optional(),
   RECEPTIONIST_HISTORY_DAYS: z.string().optional(),
+  EXPORT_MAX_DURATION_SECONDS: z.string().optional(),
 });
 
 export interface ServerEnv {
@@ -270,6 +300,7 @@ export interface ServerEnv {
   RESERVATION_PAST_GRACE_MINUTES: number;
   MAX_TRANSACTION_AMOUNT_EGP: number;
   RECEPTIONIST_HISTORY_DAYS: number;
+  EXPORT_MAX_DURATION_SECONDS: number;
 }
 
 export function parseServerEnv(
@@ -296,6 +327,9 @@ export function parseServerEnv(
   );
   const receptionistHistoryDays = parseReceptionistHistoryDays(
     parsed.data.RECEPTIONIST_HISTORY_DAYS,
+  );
+  const exportMaxDurationSeconds = parseExportMaxDurationSeconds(
+    parsed.data.EXPORT_MAX_DURATION_SECONDS,
   );
 
   if (
@@ -328,6 +362,7 @@ export function parseServerEnv(
     RESERVATION_PAST_GRACE_MINUTES: reservationPastGraceMinutes,
     MAX_TRANSACTION_AMOUNT_EGP: maxTransactionAmountEgp,
     RECEPTIONIST_HISTORY_DAYS: receptionistHistoryDays,
+    EXPORT_MAX_DURATION_SECONDS: exportMaxDurationSeconds,
   };
 }
 

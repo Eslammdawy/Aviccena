@@ -1,0 +1,22 @@
+{
+  "patientSources": {
+    "doctor_referral": "Doctor referral",
+    "clinic": "Clinic",
+    "vezeeta": "Vezeeta"
+  },
+  "paymentMethods": {
+    "cash": "Cash",
+    "card": "Card",
+    "insurance": "Insurance",
+    "bank_transfer": "Bank transfer"
+  },
+  "payoutMethods": {
+    "cash": "Cash",
+    "bank_transfer": "Bank transfer"
+  },
+  "statuses": {
+    "active": "Active",
+    "voided": "Voided",
+    "reversed": "Reversed"
+  }
+}

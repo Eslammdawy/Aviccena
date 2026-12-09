@@ -16,6 +16,7 @@ export type AuthDenialErrorCode =
 
 export interface AppErrorOptions {
   isAuthDenial?: boolean;
+  retryAfterSeconds?: number;
 }
 
 export class AppError extends Error {
@@ -23,6 +24,7 @@ export class AppError extends Error {
   readonly code: string;
   readonly details?: unknown;
   readonly isAuthDenial: boolean;
+  readonly retryAfterSeconds?: number;
 
   constructor(
     statusCode: number,
@@ -37,6 +39,7 @@ export class AppError extends Error {
     this.code = code;
     this.details = details;
     this.isAuthDenial = options.isAuthDenial === true;
+    this.retryAfterSeconds = options.retryAfterSeconds;
   }
 }
 
@@ -99,6 +102,13 @@ export function createErrorHandler(options: ErrorHandlerOptions = {}): ErrorRequ
     if (err instanceof AppError) {
       if (err.isAuthDenial) {
         res.locals.authDenialCode = err.code;
+      }
+      if (
+        typeof err.retryAfterSeconds === "number" &&
+        Number.isSafeInteger(err.retryAfterSeconds) &&
+        err.retryAfterSeconds > 0
+      ) {
+        res.setHeader("Retry-After", String(err.retryAfterSeconds));
       }
       res.status(err.statusCode).json({
         error: {

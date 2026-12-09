@@ -1428,6 +1428,16 @@ export const messages = {
     PAYOUT_ALREADY_REVERSED: "This payout has already been reversed.",
     PAYOUT_CLOCK_CONFLICT:
       "The payout could not be reversed right now. Please try again in a moment.",
+    EXPORT_TOO_LARGE:
+      "This export has too many rows. Choose a shorter date range or a single branch and try again.",
+    exportTooLargeWithMaxRows: (formattedMaxRows: string) =>
+      `This export exceeds the maximum of ${formattedMaxRows} rows. Choose a shorter date range or a single branch and try again.`,
+    EXPORT_BUSY:
+      "Another export is currently running. Please wait a moment and try again.",
+    exportBusyWithRetry: (seconds: number) =>
+      `Another export is currently running. Please try again in ${seconds} seconds.`,
+    EXPORT_TIMEOUT:
+      "The export took too long to complete. Choose a shorter date range or a single branch and try again.",
     NOT_FOUND: "The requested item or branch was not found.",
     SERVICE_UNAVAILABLE:
       "Authentication service is temporarily busy. Please try again.",
@@ -1516,6 +1526,16 @@ export function extractMaxAmountEgp(details: unknown): number | null {
     return null;
   }
   const raw = (details as { maxAmountEgp?: unknown }).maxAmountEgp;
+  return typeof raw === "number" && Number.isSafeInteger(raw) && raw > 0
+    ? raw
+    : null;
+}
+
+export function extractExportMaxRows(details: unknown): number | null {
+  if (typeof details !== "object" || details === null || Array.isArray(details)) {
+    return null;
+  }
+  const raw = (details as { maxRows?: unknown }).maxRows;
   return typeof raw === "number" && Number.isSafeInteger(raw) && raw > 0
     ? raw
     : null;
@@ -1672,6 +1692,21 @@ export function mapApiErrorToMessage(error: ApiErrorInfo): string {
       return messages.errors.PAYOUT_ALREADY_REVERSED;
     case "PAYOUT_CLOCK_CONFLICT":
       return messages.errors.PAYOUT_CLOCK_CONFLICT;
+    case "EXPORT_TOO_LARGE": {
+      const maxRows = extractExportMaxRows(error.details);
+      return maxRows !== null
+        ? messages.errors.exportTooLargeWithMaxRows(
+            egpLimitFormatter.format(maxRows),
+          )
+        : messages.errors.EXPORT_TOO_LARGE;
+    }
+    case "EXPORT_BUSY":
+      return typeof error.retryAfterSeconds === "number" &&
+        error.retryAfterSeconds > 0
+        ? messages.errors.exportBusyWithRetry(error.retryAfterSeconds)
+        : messages.errors.EXPORT_BUSY;
+    case "EXPORT_TIMEOUT":
+      return messages.errors.EXPORT_TIMEOUT;
     case "NOT_FOUND":
       return messages.errors.NOT_FOUND;
     case "SERVICE_UNAVAILABLE":

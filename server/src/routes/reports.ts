@@ -1,7 +1,28 @@
 import type Database from "better-sqlite3";
-import { Router } from "express";
+import { Router, type NextFunction, type Request, type Response } from "express";
+import { DEFAULT_EXPORT_MAX_DURATION_SECONDS } from "../config/env.js";
+import { writeAuditLog } from "../db/audit.js";
+import { createSnapshotReaderFactory } from "../db/connection.js";
+import { runImmediateTransaction } from "../db/transactions.js";
+import {
+  BILLS_CSV_HEADERS,
+  buildCsvExportFilename,
+  CsvExportConcurrencyLimiter,
+  DEFAULT_CSV_EXPORT_CHUNK_SIZE,
+  DEFAULT_CSV_EXPORT_MAX_CONCURRENT,
+  DEFAULT_CSV_EXPORT_MAX_ROWS,
+  EXPORT_BUSY_RETRY_AFTER_SECONDS,
+  formatBillsCsvRow,
+  formatContentDispositionAttachment,
+  formatCsvRow,
+  formatPayoutsCsvRow,
+  PAYOUTS_CSV_HEADERS,
+  UTF8_BOM,
+  type CsvBillDbRow,
+  type CsvPayoutDbRow,
+} from "../domain/csvExport.js";
 import { AUTH_DENIAL_MESSAGES, requireManagerOnly } from "../middleware/auth.js";
-import { createAuthDenialError } from "../middleware/errorHandler.js";
+import { AppError, createAuthDenialError } from "../middleware/errorHandler.js";
 import {
   createPayoutBalancesReportQuerySchema,
   createRevenueReportQuerySchema,
@@ -35,7 +56,7 @@ import {
   type SerializableRevenueReportDoctorRow,
   type SerializableRevenueReportOverallRow,
 } from "../schemas/reports.js";
-import { formatCairoDate } from "../utils/time.js";
+import { formatCairoDate, formatCairoIsoTimestamp } from "../utils/time.js";
 
 export type {
   PayoutBalanceAmountTotalsDto,
@@ -68,6 +89,22 @@ export {
 export interface ReportsRouterDeps {
   db: Database.Database;
   now?: () => Date;
+  auditWriter?: typeof writeAuditLog;
+  logWarn?: (line: string) => void;
+  snapshotReaderFactory?: () => Database.Database;
+  exportMaxRows?: number;
+  exportChunkSize?: number;
+  exportMaxConcurrent?: number;
+  exportMaxDurationSeconds?: number;
+  /**
+   * Optional hook invoked before streaming each chunk (for testing slow clients,
+   * concurrent requests, or snapshot isolation).
+   */
+  onBeforeExportChunk?: (info: {
+    report: "bills" | "payouts";
+    chunkIndex: number;
+    rowsSent: number;
+  }) => Promise<void> | void;
 }
 
 export interface PreparedReportSqlStatement {
@@ -86,6 +123,125 @@ export interface PayoutBalancesReportQueryPlan {
   readonly branches: PreparedReportSqlStatement;
   readonly byDoctor: PreparedReportSqlStatement;
   readonly doctorDates: PreparedReportSqlStatement;
+}
+
+export interface CsvExportQueryPlan {
+  readonly count: PreparedReportSqlStatement;
+  readonly rows: PreparedReportSqlStatement;
+}
+
+/**
+ * Builds the exact parameterized SQL statements for `GET /api/reports/bills.csv`.
+ * Includes active and voided bills ordered by `business_date, unixepoch(created_at), id`,
+ * while strictly omitting void reasons, creators/voiders, idempotency keys, and patient PII.
+ */
+export function buildBillsCsvQueries(
+  query: RevenueReportQuery,
+): CsvExportQueryPlan {
+  const clauses: string[] = [];
+  const params: Array<string | number> = [];
+
+  if (query.scope === "branch") {
+    clauses.push("t.branch_id = ?");
+    params.push(query.branchId);
+  }
+
+  clauses.push("t.business_date >= ?");
+  params.push(query.fromDate);
+  clauses.push("t.business_date <= ?");
+  params.push(query.toDate);
+
+  const whereSql = clauses.join(" AND ");
+
+  return {
+    count: {
+      sql: `SELECT COUNT(*) AS row_count
+      FROM transactions t
+      WHERE ${whereSql}`,
+      params,
+    },
+    rows: {
+      sql: `SELECT
+        t.reference AS reference,
+        b.name AS branch_name,
+        t.business_date AS business_date,
+        t.created_at AS created_at,
+        d.name AS doctor_name,
+        t.patient_source AS patient_source,
+        t.payment_method AS payment_method,
+        t.amount AS amount,
+        t.clinic_amount AS clinic_amount,
+        t.platform_amount AS platform_amount,
+        t.doctor_amount AS doctor_amount,
+        t.clinic_rate_bp AS clinic_rate_bp,
+        t.platform_rate_bp AS platform_rate_bp,
+        t.doctor_rate_bp AS doctor_rate_bp,
+        r.reference AS booking_reference,
+        t.voided_at AS voided_at
+      FROM transactions t
+      INNER JOIN branches b
+        ON b.id = t.branch_id
+      INNER JOIN doctors d
+        ON d.id = t.doctor_id AND d.branch_id = t.branch_id
+      LEFT JOIN reservations r
+        ON r.id = t.reservation_id AND r.branch_id = t.branch_id AND r.doctor_id = t.doctor_id
+      WHERE ${whereSql}
+      ORDER BY t.business_date ASC, unixepoch(t.created_at) ASC, t.id ASC`,
+      params,
+    },
+  };
+}
+
+/**
+ * Builds the exact parameterized SQL statements for `GET /api/reports/payouts.csv`.
+ * Includes active and reversed payouts ordered by `for_date, unixepoch(created_at), id`,
+ * while strictly omitting reversal reasons, creators/reversers, and idempotency keys.
+ */
+export function buildPayoutsCsvQueries(
+  query: RevenueReportQuery,
+): CsvExportQueryPlan {
+  const clauses: string[] = [];
+  const params: Array<string | number> = [];
+
+  if (query.scope === "branch") {
+    clauses.push("p.branch_id = ?");
+    params.push(query.branchId);
+  }
+
+  clauses.push("p.for_date >= ?");
+  params.push(query.fromDate);
+  clauses.push("p.for_date <= ?");
+  params.push(query.toDate);
+
+  const whereSql = clauses.join(" AND ");
+
+  return {
+    count: {
+      sql: `SELECT COUNT(*) AS row_count
+      FROM doctor_payouts p
+      WHERE ${whereSql}`,
+      params,
+    },
+    rows: {
+      sql: `SELECT
+        p.reference AS reference,
+        b.name AS branch_name,
+        p.for_date AS for_date,
+        p.created_at AS created_at,
+        d.name AS doctor_name,
+        p.amount AS amount,
+        p.method AS method,
+        p.reversed_at AS reversed_at
+      FROM doctor_payouts p
+      INNER JOIN branches b
+        ON b.id = p.branch_id
+      INNER JOIN doctors d
+        ON d.id = p.doctor_id AND d.branch_id = p.branch_id
+      WHERE ${whereSql}
+      ORDER BY p.for_date ASC, unixepoch(p.created_at) ASC, p.id ASC`,
+      params,
+    },
+  };
 }
 
 /**
@@ -411,13 +567,567 @@ export function buildPayoutBalancesReportQueries(
   };
 }
 
+function defaultLogWarn(line: string): void {
+  if (process.env.NODE_ENV !== "test") {
+    console.warn(line);
+  }
+}
+
+function yieldToEventLoop(): Promise<void> {
+  return new Promise((resolve) => {
+    setImmediate(resolve);
+  });
+}
+
+async function writeChunkWithBackpressure(
+  res: Response,
+  chunk: string,
+  shouldAbort: () => boolean,
+  registerWaiter: (wakeup: () => void) => () => void,
+): Promise<boolean> {
+  if (shouldAbort() || res.destroyed) {
+    return false;
+  }
+
+  const canContinue = res.write(chunk, "utf8");
+  if (canContinue) {
+    return !shouldAbort() && !res.destroyed;
+  }
+
+  await new Promise<void>((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      res.off("drain", onDrain);
+      unregister();
+      resolve();
+    };
+    const onDrain = () => {
+      finish();
+    };
+    const unregister = registerWaiter(finish);
+    res.once("drain", onDrain);
+    if (shouldAbort() || res.destroyed || res.writableEnded) {
+      finish();
+    }
+  });
+
+  return !shouldAbort() && !res.destroyed;
+}
+
+function destroyExportResponse(res: Response): void {
+  try {
+    if (!res.destroyed) {
+      res.destroy();
+    }
+    if (res.socket && !res.socket.destroyed) {
+      res.socket.destroy();
+    }
+  } catch {
+    // Ignore socket cleanup errors on aborted transfers.
+  }
+}
+
 export function createReportsRouter(deps: ReportsRouterDeps): Router {
   const router = Router();
   const now = deps.now ?? (() => new Date());
+  const auditWriter = deps.auditWriter ?? writeAuditLog;
+  const logWarn = deps.logWarn ?? defaultLogWarn;
+  const snapshotReaderFactory =
+    deps.snapshotReaderFactory ?? createSnapshotReaderFactory(deps.db);
+  const exportMaxRows = deps.exportMaxRows ?? DEFAULT_CSV_EXPORT_MAX_ROWS;
+  const exportChunkSize = deps.exportChunkSize ?? DEFAULT_CSV_EXPORT_CHUNK_SIZE;
+  const exportMaxConcurrent =
+    deps.exportMaxConcurrent ?? DEFAULT_CSV_EXPORT_MAX_CONCURRENT;
+  const exportMaxDurationSeconds =
+    deps.exportMaxDurationSeconds ?? DEFAULT_EXPORT_MAX_DURATION_SECONDS;
+  const concurrencyLimiter = new CsvExportConcurrencyLimiter(exportMaxConcurrent);
 
   router.use((_req, res, next) => {
     res.setHeader("Cache-Control", "no-store");
     next();
+  });
+
+  async function handleCsvExport(
+    report: "bills" | "payouts",
+    req: Request,
+    res: Response,
+    next: NextFunction,
+  ): Promise<void> {
+    if (!req.auth) {
+      next(
+        createAuthDenialError(
+          401,
+          "UNAUTHENTICATED",
+          AUTH_DENIAL_MESSAGES.UNAUTHENTICATED,
+        ),
+      );
+      return;
+    }
+
+    const auth = req.auth;
+    const todayCairo = formatCairoDate(now());
+    const parsedQuery = createRevenueReportQuerySchema(todayCairo).safeParse(
+      req.query,
+    );
+    if (!parsedQuery.success) {
+      next(parsedQuery.error);
+      return;
+    }
+
+    const query = parsedQuery.data;
+
+    if (
+      query.scope === "branch" &&
+      !auth.allowedBranchIds.has(query.branchId)
+    ) {
+      next(
+        createAuthDenialError(
+          404,
+          "NOT_FOUND",
+          AUTH_DENIAL_MESSAGES.BRANCH_NOT_FOUND,
+        ),
+      );
+      return;
+    }
+
+    const releaseSlot = concurrencyLimiter.tryAcquire();
+    if (!releaseSlot) {
+      next(
+        new AppError(
+          429,
+          "EXPORT_BUSY",
+          "Too many exports in progress; please try again shortly",
+          undefined,
+          { retryAfterSeconds: EXPORT_BUSY_RETRY_AFTER_SECONDS },
+        ),
+      );
+      return;
+    }
+
+    const startMs = now().getTime();
+    const deadlineMs = startMs + exportMaxDurationSeconds * 1000;
+    const hasExpired = () => now().getTime() >= deadlineMs;
+
+    let snapshotDb: Database.Database | null = null;
+    let rowIterator: IterableIterator<unknown> | null = null;
+    let headersSent = false;
+    let clientDisconnected = false;
+    let abortedByServer = false;
+    let streamError: Error | null = null;
+    let timedOut = false;
+    let rowsSent = 0;
+    let deadlineTimer: NodeJS.Timeout | null = null;
+    const waiters = new Set<() => void>();
+
+    const wakeWaiters = () => {
+      for (const wakeup of waiters) {
+        wakeup();
+      }
+    };
+
+    const registerWaiter = (wakeup: () => void): (() => void) => {
+      waiters.add(wakeup);
+      return () => {
+        waiters.delete(wakeup);
+      };
+    };
+
+    const onResClose = () => {
+      if (!res.writableEnded && !abortedByServer) {
+        clientDisconnected = true;
+        wakeWaiters();
+      }
+    };
+
+    const onResError = (err: Error) => {
+      if (!abortedByServer) {
+        streamError = err;
+        wakeWaiters();
+      }
+    };
+
+    res.on("close", onResClose);
+    res.on("error", onResError);
+
+    const recordExportAborted = () => {
+      try {
+        const abortNow = now();
+        runImmediateTransaction(deps.db, () => {
+          auditWriter(
+            deps.db,
+            {
+              userId: auth.user.id,
+              action: "report.export_aborted",
+              entity: "report",
+              entityId: null,
+              details:
+                query.scope === "branch"
+                  ? {
+                      report,
+                      scope: "branch",
+                      branchId: query.branchId,
+                      rowsSent,
+                    }
+                  : {
+                      report,
+                      scope: "all",
+                      branchId: null,
+                      rowsSent,
+                    },
+            },
+            { now: () => abortNow },
+          );
+        });
+      } catch (auditErr) {
+        logWarn(
+          `[${formatCairoIsoTimestamp(now())}] WARN Failed to write report.export_aborted audit entry: report=${report} error=${auditErr instanceof Error ? auditErr.name : "UnknownError"}`,
+        );
+      }
+    };
+
+    try {
+      snapshotDb = snapshotReaderFactory();
+      snapshotDb.exec("BEGIN DEFERRED");
+
+      let filenameScope:
+        | { readonly report: "bills" | "payouts"; readonly scope: "all" }
+        | {
+            readonly report: "bills" | "payouts";
+            readonly scope: "branch";
+            readonly branchId: number;
+            readonly branchCode: string;
+          };
+
+      if (query.scope === "branch") {
+        const branchRow = snapshotDb
+          .prepare("SELECT code FROM branches WHERE id = ?")
+          .get(query.branchId) as { code: string } | undefined;
+        if (!branchRow) {
+          next(
+            createAuthDenialError(
+              404,
+              "NOT_FOUND",
+              AUTH_DENIAL_MESSAGES.BRANCH_NOT_FOUND,
+            ),
+          );
+          return;
+        }
+        filenameScope = {
+          report,
+          scope: "branch",
+          branchId: query.branchId,
+          branchCode: branchRow.code,
+        };
+      } else {
+        filenameScope = {
+          report,
+          scope: "all",
+        };
+      }
+
+      const plan =
+        report === "bills"
+          ? buildBillsCsvQueries(query)
+          : buildPayoutsCsvQueries(query);
+
+      const countRow = snapshotDb
+        .prepare(plan.count.sql)
+        .get(...plan.count.params) as { row_count: number };
+      const rowCount = countRow.row_count;
+
+      if (rowCount > exportMaxRows) {
+        next(
+          new AppError(
+            409,
+            "EXPORT_TOO_LARGE",
+            "Export exceeds the maximum allowed row count",
+            { maxRows: exportMaxRows },
+          ),
+        );
+        return;
+      }
+
+      if (hasExpired()) {
+        next(
+          new AppError(
+            503,
+            "EXPORT_TIMEOUT",
+            "Export timed out before starting",
+          ),
+        );
+        return;
+      }
+
+      const filename = buildCsvExportFilename(
+        filenameScope,
+        query.fromDate,
+        query.toDate,
+      );
+      const contentDisposition = formatContentDispositionAttachment(filename);
+
+      const auditNow = now();
+      runImmediateTransaction(deps.db, () => {
+        auditWriter(
+          deps.db,
+          {
+            userId: auth.user.id,
+            action: "report.exported",
+            entity: "report",
+            entityId: null,
+            details:
+              query.scope === "branch"
+                ? {
+                    report,
+                    scope: "branch",
+                    branchId: query.branchId,
+                    rowCount,
+                  }
+                : {
+                    report,
+                    scope: "all",
+                    branchId: null,
+                    rowCount,
+                  },
+          },
+          { now: () => auditNow },
+        );
+      });
+
+      const remainingBeforeSendMs = Math.max(1, deadlineMs - now().getTime());
+
+      deadlineTimer = setTimeout(() => {
+        timedOut = true;
+        wakeWaiters();
+      }, remainingBeforeSendMs);
+      deadlineTimer.unref();
+
+      const headersRow =
+        report === "bills"
+          ? formatCsvRow(BILLS_CSV_HEADERS)
+          : formatCsvRow(PAYOUTS_CSV_HEADERS);
+
+      res.status(200);
+      res.setHeader("Content-Type", "text/csv; charset=utf-8");
+      res.setHeader("Content-Disposition", contentDisposition);
+      res.setHeader("Cache-Control", "no-store");
+      headersSent = true;
+
+      const shouldAbort = () =>
+        clientDisconnected ||
+        streamError !== null ||
+        timedOut ||
+        hasExpired();
+
+      const headerWritten = await writeChunkWithBackpressure(
+        res,
+        `${UTF8_BOM}${headersRow}`,
+        shouldAbort,
+        registerWaiter,
+      );
+
+      if (!headerWritten) {
+        if (timedOut || hasExpired()) {
+          abortedByServer = true;
+          const elapsedSeconds = Math.max(
+            0,
+            Math.floor((now().getTime() - startMs) / 1000),
+          );
+          logWarn(
+            `[${formatCairoIsoTimestamp(now())}] WARN CSV export timed out: report=${report} elapsedSeconds=${elapsedSeconds}`,
+          );
+          recordExportAborted();
+          destroyExportResponse(res);
+        } else if (streamError !== null) {
+          abortedByServer = true;
+          logWarn(
+            `[${formatCairoIsoTimestamp(now())}] WARN CSV export stream aborted: report=${report}`,
+          );
+          recordExportAborted();
+          destroyExportResponse(res);
+        }
+        return;
+      }
+
+      const warnedUnknownColumns = new Set<string>();
+      const onUnknownCode = (columnName: string) => {
+        if (warnedUnknownColumns.has(columnName)) {
+          return;
+        }
+        warnedUnknownColumns.add(columnName);
+        logWarn(
+          `[${formatCairoIsoTimestamp(now())}] WARN CSV export encountered unknown code: report=${report} column=${columnName}`,
+        );
+      };
+
+      const rowsStmt = snapshotDb.prepare(plan.rows.sql);
+      rowIterator = rowsStmt.iterate(...plan.rows.params);
+
+      let chunkIndex = 0;
+      let exhausted = false;
+
+      while (!exhausted) {
+        if (deps.onBeforeExportChunk) {
+          await deps.onBeforeExportChunk({
+            report,
+            chunkIndex,
+            rowsSent,
+          });
+        }
+
+        if (clientDisconnected) {
+          return;
+        }
+
+        if (timedOut || hasExpired()) {
+          abortedByServer = true;
+          const elapsedSeconds = Math.max(
+            0,
+            Math.floor((now().getTime() - startMs) / 1000),
+          );
+          logWarn(
+            `[${formatCairoIsoTimestamp(now())}] WARN CSV export timed out: report=${report} elapsedSeconds=${elapsedSeconds}`,
+          );
+          recordExportAborted();
+          destroyExportResponse(res);
+          return;
+        }
+
+        if (streamError !== null) {
+          abortedByServer = true;
+          logWarn(
+            `[${formatCairoIsoTimestamp(now())}] WARN CSV export stream aborted: report=${report}`,
+          );
+          recordExportAborted();
+          destroyExportResponse(res);
+          return;
+        }
+
+        const chunkParts: string[] = [];
+        let batchCount = 0;
+        while (batchCount < exportChunkSize) {
+          const step = rowIterator.next();
+          if (step.done) {
+            exhausted = true;
+            break;
+          }
+          if (report === "bills") {
+            chunkParts.push(
+              formatBillsCsvRow(step.value as CsvBillDbRow, onUnknownCode),
+            );
+          } else {
+            chunkParts.push(
+              formatPayoutsCsvRow(step.value as CsvPayoutDbRow, onUnknownCode),
+            );
+          }
+          batchCount += 1;
+        }
+
+        if (batchCount > 0) {
+          const wroteOk = await writeChunkWithBackpressure(
+            res,
+            chunkParts.join(""),
+            shouldAbort,
+            registerWaiter,
+          );
+
+          if (!wroteOk) {
+            if (clientDisconnected) {
+              return;
+            }
+            abortedByServer = true;
+            if (timedOut || hasExpired()) {
+              const elapsedSeconds = Math.max(
+                0,
+                Math.floor((now().getTime() - startMs) / 1000),
+              );
+              logWarn(
+                `[${formatCairoIsoTimestamp(now())}] WARN CSV export timed out: report=${report} elapsedSeconds=${elapsedSeconds}`,
+              );
+            } else {
+              logWarn(
+                `[${formatCairoIsoTimestamp(now())}] WARN CSV export stream aborted: report=${report}`,
+              );
+            }
+            recordExportAborted();
+            destroyExportResponse(res);
+            return;
+          }
+
+          rowsSent += batchCount;
+          chunkIndex += 1;
+        }
+
+        if (!exhausted) {
+          await yieldToEventLoop();
+        }
+      }
+
+      if (!clientDisconnected && !res.destroyed && !res.writableEnded) {
+        res.end();
+      }
+    } catch (err) {
+      if (!headersSent && !res.headersSent) {
+        next(err);
+        return;
+      }
+      if (!clientDisconnected) {
+        abortedByServer = true;
+        logWarn(
+          `[${formatCairoIsoTimestamp(now())}] WARN CSV export failed mid-stream: report=${report}`,
+        );
+        recordExportAborted();
+        destroyExportResponse(res);
+      }
+    } finally {
+      if (deadlineTimer !== null) {
+        clearTimeout(deadlineTimer);
+        deadlineTimer = null;
+      }
+      res.off("close", onResClose);
+      res.off("error", onResError);
+      waiters.clear();
+
+      if (rowIterator) {
+        try {
+          rowIterator.return?.();
+        } catch {
+          // Ignore iterator close errors.
+        }
+        rowIterator = null;
+      }
+
+      if (snapshotDb) {
+        try {
+          if (snapshotDb.inTransaction) {
+            snapshotDb.exec("ROLLBACK");
+          }
+        } catch {
+          // Ignore rollback errors during cleanup.
+        }
+        try {
+          if (snapshotDb.open) {
+            snapshotDb.close();
+          }
+        } catch {
+          // Ignore close errors during cleanup.
+        }
+        snapshotDb = null;
+      }
+
+      releaseSlot();
+    }
+  }
+
+  router.get("/bills.csv", requireManagerOnly(), (req, res, next) => {
+    void handleCsvExport("bills", req, res, next);
+  });
+
+  router.get("/payouts.csv", requireManagerOnly(), (req, res, next) => {
+    void handleCsvExport("payouts", req, res, next);
   });
 
   router.get("/revenue", requireManagerOnly(), (req, res, next) => {

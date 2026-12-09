@@ -15,17 +15,20 @@ import {
   type SessionTimeoutConfig,
 } from "./auth/sessions.js";
 import {
+  DEFAULT_EXPORT_MAX_DURATION_SECONDS,
   DEFAULT_MAX_TRANSACTION_AMOUNT_EGP,
   DEFAULT_RECEPTIONIST_HISTORY_DAYS,
   DEFAULT_RESERVATION_PAST_GRACE_MINUTES,
   MAX_CONFIGURABLE_TRANSACTION_AMOUNT_EGP,
+  MAX_EXPORT_MAX_DURATION_SECONDS,
   MAX_RECEPTIONIST_HISTORY_DAYS,
   MAX_RESERVATION_PAST_GRACE_MINUTES,
+  MIN_EXPORT_MAX_DURATION_SECONDS,
   MIN_RECEPTIONIST_HISTORY_DAYS,
   parseAllowedOrigins,
 } from "./config/env.js";
 import type { writeAuditLog } from "./db/audit.js";
-import { verifyDatabase } from "./db/connection.js";
+import { createSnapshotReaderFactory, verifyDatabase } from "./db/connection.js";
 import { createApiAuthMiddleware } from "./middleware/auth.js";
 import {
   createErrorHandler,
@@ -38,7 +41,7 @@ import { createBillingRouter } from "./routes/billing.js";
 import { createBranchesRouter } from "./routes/branches.js";
 import { createDoctorsRouter } from "./routes/doctors.js";
 import { createPayoutsRouter } from "./routes/payouts.js";
-import { createReportsRouter } from "./routes/reports.js";
+import { createReportsRouter, type ReportsRouterDeps } from "./routes/reports.js";
 import { createReservationsRouter } from "./routes/reservations.js";
 import { createTransactionsRouter } from "./routes/transactions.js";
 import { createUsersRouter } from "./routes/users.js";
@@ -65,6 +68,12 @@ export interface CreateAppOptions {
   reservationPastGraceMinutes?: number;
   maxTransactionAmountEgp?: number;
   receptionistHistoryDays?: number;
+  exportMaxDurationSeconds?: number;
+  exportMaxRows?: number;
+  exportChunkSize?: number;
+  exportMaxConcurrent?: number;
+  snapshotReaderFactory?: () => Database.Database;
+  onBeforeExportChunk?: ReportsRouterDeps["onBeforeExportChunk"];
   clientDistDir?: string;
   /**
    * Optional test-only hook for mounting extra `/api` routes inside the real
@@ -157,6 +166,18 @@ export function createApp(
   ) {
     throw new Error(
       `receptionistHistoryDays must be an integer between ${MIN_RECEPTIONIST_HISTORY_DAYS} and ${MAX_RECEPTIONIST_HISTORY_DAYS}`,
+    );
+  }
+
+  const exportMaxDurationSeconds =
+    options.exportMaxDurationSeconds ?? DEFAULT_EXPORT_MAX_DURATION_SECONDS;
+  if (
+    !Number.isSafeInteger(exportMaxDurationSeconds) ||
+    exportMaxDurationSeconds < MIN_EXPORT_MAX_DURATION_SECONDS ||
+    exportMaxDurationSeconds > MAX_EXPORT_MAX_DURATION_SECONDS
+  ) {
+    throw new Error(
+      `exportMaxDurationSeconds must be an integer between ${MIN_EXPORT_MAX_DURATION_SECONDS} and ${MAX_EXPORT_MAX_DURATION_SECONDS}`,
     );
   }
 
@@ -277,6 +298,15 @@ export function createApp(
     createReportsRouter({
       db,
       now,
+      auditWriter: options.auditWriter,
+      logWarn: options.logWarn,
+      snapshotReaderFactory:
+        options.snapshotReaderFactory ?? createSnapshotReaderFactory(db),
+      exportMaxRows: options.exportMaxRows,
+      exportChunkSize: options.exportChunkSize,
+      exportMaxConcurrent: options.exportMaxConcurrent,
+      exportMaxDurationSeconds,
+      onBeforeExportChunk: options.onBeforeExportChunk,
     }),
   );
   app.use(

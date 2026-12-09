@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
   parseAllowedOrigins,
+  parseExportMaxDurationSeconds,
   parseMaxTransactionAmountEgp,
   parseReceptionistHistoryDays,
   parseReservationPastGraceMinutes,
@@ -113,6 +114,7 @@ describe("server env parsing and Origin/TrustProxy validation", () => {
     expect(prodEnv.RESERVATION_PAST_GRACE_MINUTES).toBe(30);
     expect(prodEnv.MAX_TRANSACTION_AMOUNT_EGP).toBe(1_000_000);
     expect(prodEnv.RECEPTIONIST_HISTORY_DAYS).toBe(7);
+    expect(prodEnv.EXPORT_MAX_DURATION_SECONDS).toBe(60);
   });
 
   it("parses RESERVATION_PAST_GRACE_MINUTES as integer 0..240 and rejects invalid values", () => {
@@ -190,6 +192,7 @@ describe("server env parsing and Origin/TrustProxy validation", () => {
     const envExample = fs.readFileSync(envExamplePath, "utf8");
     expect(envExample).toContain("MAX_TRANSACTION_AMOUNT_EGP=1000000");
     expect(envExample).toContain("RECEPTIONIST_HISTORY_DAYS=7");
+    expect(envExample).toContain("EXPORT_MAX_DURATION_SECONDS=60");
     expect(envExample).not.toMatch(/CURRENCY_MINOR_UNITS/i);
 
     const trackedOutput = execFileSync("git", ["ls-files"], {
@@ -292,4 +295,31 @@ describe("server env parsing and Origin/TrustProxy validation", () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   }, 15_000);
+
+  it("parses EXPORT_MAX_DURATION_SECONDS as integer 1..600 and defaults to 60", () => {
+    expect(parseExportMaxDurationSeconds(undefined)).toBe(60);
+    expect(parseExportMaxDurationSeconds("1")).toBe(1);
+    expect(parseExportMaxDurationSeconds(" 120 ")).toBe(120);
+    expect(parseExportMaxDurationSeconds("600")).toBe(600);
+
+    const custom = parseServerEnv({
+      NODE_ENV: "development",
+      EXPORT_MAX_DURATION_SECONDS: "45",
+    });
+    expect(custom.EXPORT_MAX_DURATION_SECONDS).toBe(45);
+
+    for (const invalid of ["", "   ", "0", "-1", "601", "60.5", "abc", "1e2"]) {
+      expect(
+        () => parseExportMaxDurationSeconds(invalid),
+        `invalid=${JSON.stringify(invalid)}`,
+      ).toThrow(/EXPORT_MAX_DURATION_SECONDS must be an integer between 1 and 600/);
+
+      expect(() =>
+        parseServerEnv({
+          NODE_ENV: "development",
+          EXPORT_MAX_DURATION_SECONDS: invalid,
+        }),
+      ).toThrow(/EXPORT_MAX_DURATION_SECONDS must be an integer between 1 and 600/);
+    }
+  });
 });

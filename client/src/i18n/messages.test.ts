@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   extractVoidReasonFieldError,
@@ -465,5 +467,86 @@ describe("client API error messages", () => {
       );
       expect(msg.toLowerCase()).not.toContain("owed");
     }
+  });
+
+  it("maps EXPORT_TOO_LARGE, EXPORT_BUSY, and EXPORT_TIMEOUT safely without leaks", () => {
+    const tooLargeWithMax = mapApiErrorToMessage({
+      code: "EXPORT_TOO_LARGE",
+      serverMessage: "Secret patient 150000",
+      details: { maxRows: 100000 },
+      isNetworkError: false,
+    });
+    expect(tooLargeWithMax).toBe(
+      "This export exceeds the maximum of 100,000 rows. Choose a shorter date range or a single branch and try again.",
+    );
+    expect(tooLargeWithMax).not.toContain("Secret");
+
+    for (const badDetails of [
+      undefined,
+      null,
+      {},
+      { maxRows: 0 },
+      { maxRows: -5 },
+      { maxRows: 1.5 },
+      { maxRows: "100000" },
+    ]) {
+      expect(
+        mapApiErrorToMessage({
+          code: "EXPORT_TOO_LARGE",
+          serverMessage: "ignored",
+          details: badDetails,
+          isNetworkError: false,
+        }),
+      ).toBe(messages.errors.EXPORT_TOO_LARGE);
+    }
+
+    expect(
+      mapApiErrorToMessage({
+        code: "EXPORT_BUSY",
+        serverMessage: "ignored",
+        retryAfterSeconds: 5,
+        isNetworkError: false,
+      }),
+    ).toBe(
+      "Another export is currently running. Please try again in 5 seconds.",
+    );
+
+    expect(
+      mapApiErrorToMessage({
+        code: "EXPORT_BUSY",
+        serverMessage: "ignored",
+        isNetworkError: false,
+      }),
+    ).toBe(messages.errors.EXPORT_BUSY);
+
+    expect(
+      mapApiErrorToMessage({
+        code: "EXPORT_TIMEOUT",
+        serverMessage: "ignored",
+        isNetworkError: false,
+      }),
+    ).toBe(messages.errors.EXPORT_TIMEOUT);
+  });
+
+  it("matches shared/csv-labels-fixture.json for patient sources, payment methods, payout methods, and statuses", () => {
+    const fixturePath = path.resolve(
+      __dirname,
+      "../../../shared/csv-labels-fixture.json",
+    );
+    const fixture = JSON.parse(fs.readFileSync(fixturePath, "utf8")) as {
+      patientSources: Record<string, string>;
+      paymentMethods: Record<string, string>;
+      payoutMethods: Record<string, string>;
+      statuses: Record<string, string>;
+    };
+
+    expect(messages.billing.patientSources).toEqual(fixture.patientSources);
+    expect(messages.billing.paymentMethods).toEqual(fixture.paymentMethods);
+    expect(messages.payouts.list.methods).toEqual(fixture.payoutMethods);
+    expect({
+      active: messages.users.statusActive,
+      voided: messages.billing.list.voidedTag,
+      reversed: messages.payouts.list.reversedTag,
+    }).toEqual(fixture.statuses);
   });
 });

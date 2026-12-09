@@ -198,6 +198,44 @@ const payoutReversedDetailsSchema = z
   })
   .strict();
 
+const reportExportedDetailsSchema = z.discriminatedUnion("scope", [
+  z
+    .object({
+      report: z.enum(["bills", "payouts"]),
+      scope: z.literal("branch"),
+      branchId: branchIdNumberSchema,
+      rowCount: z.number().int().nonnegative(),
+    })
+    .strict(),
+  z
+    .object({
+      report: z.enum(["bills", "payouts"]),
+      scope: z.literal("all"),
+      branchId: z.null(),
+      rowCount: z.number().int().nonnegative(),
+    })
+    .strict(),
+]);
+
+const reportExportAbortedDetailsSchema = z.discriminatedUnion("scope", [
+  z
+    .object({
+      report: z.enum(["bills", "payouts"]),
+      scope: z.literal("branch"),
+      branchId: branchIdNumberSchema,
+      rowsSent: z.number().int().nonnegative(),
+    })
+    .strict(),
+  z
+    .object({
+      report: z.enum(["bills", "payouts"]),
+      scope: z.literal("all"),
+      branchId: z.null(),
+      rowsSent: z.number().int().nonnegative(),
+    })
+    .strict(),
+]);
+
 const AUDIT_ACTION_SPECS = {
   "user.created": {
     entity: "user",
@@ -294,6 +332,14 @@ const AUDIT_ACTION_SPECS = {
   "payout.reversed": {
     entity: "payout",
     detailsSchema: payoutReversedDetailsSchema,
+  },
+  "report.exported": {
+    entity: "report",
+    detailsSchema: reportExportedDetailsSchema,
+  },
+  "report.export_aborted": {
+    entity: "report",
+    detailsSchema: reportExportAbortedDetailsSchema,
   },
 } as const;
 

@@ -1398,6 +1398,12 @@ describe("Step 2.3 authorization, must_change_password, role, branch, and cross-
       "GET /api/reports/payout-balances": {
         urlPath: `/api/reports/payout-balances?scope=all&fromDate=${todayCairo}&toDate=${todayCairo}`,
       },
+      "GET /api/reports/bills.csv": {
+        urlPath: `/api/reports/bills.csv?scope=all&fromDate=${todayCairo}&toDate=${todayCairo}`,
+      },
+      "GET /api/reports/payouts.csv": {
+        urlPath: `/api/reports/payouts.csv?scope=all&fromDate=${todayCairo}&toDate=${todayCairo}`,
+      },
     };
 
     for (const route of discovered) {
@@ -1528,20 +1534,14 @@ describe("Step 2.3 authorization, must_change_password, role, branch, and cross-
           },
         });
       }
-
-      const mgrRes = await fetch(`${srv.baseUrl}${sample.urlPath}`, {
-        method: route.method,
-        headers: { cookie: mgr.cookie },
-      });
-      expect(mgrRes.status).toBe(200);
     }
 
-    const auditCountAfter = (
+    const auditCountAfterDenials = (
       db.prepare("SELECT COUNT(*) AS count FROM audit_log").get() as {
         count: number;
       }
     ).count;
-    expect(auditCountAfter).toBe(auditCountBefore);
+    expect(auditCountAfterDenials).toBe(auditCountBefore);
 
     const recOneSessionAfter = db
       .prepare("SELECT id, last_activity_at, idle_expires_at FROM sessions WHERE id = ?")
@@ -1551,5 +1551,39 @@ describe("Step 2.3 authorization, must_change_password, role, branch, and cross-
       .get(recMultiSessionBefore.id);
     expect(recOneSessionAfter).toEqual(recOneSessionBefore);
     expect(recMultiSessionAfter).toEqual(recMultiSessionBefore);
+
+    for (const route of multiBranchRoutes) {
+      const signature = `${route.method} ${route.path}`;
+      const sample = samplePayloadByRoute[signature]!;
+      const mgrRes = await fetch(`${srv.baseUrl}${sample.urlPath}`, {
+        method: route.method,
+        headers: { cookie: mgr.cookie },
+      });
+      expect(mgrRes.status).toBe(200);
+    }
+
+    // Manager 200 requests write report.exported audit rows ONLY for CSV export routes
+    const exportedAudits = db
+      .prepare(
+        "SELECT user_id, action, entity, entity_id, details FROM audit_log WHERE id > ? ORDER BY id ASC",
+      )
+      .all(auditCountBefore) as Array<{
+      user_id: number;
+      action: string;
+      entity: string;
+      entity_id: string | null;
+      details: string;
+    }>;
+    expect(exportedAudits).toHaveLength(2);
+    expect(exportedAudits.map((row) => JSON.parse(row.details))).toEqual([
+      { report: "bills", scope: "all", branchId: null, rowCount: 1 },
+      { report: "payouts", scope: "all", branchId: null, rowCount: 1 },
+    ]);
+    for (const row of exportedAudits) {
+      expect(row.user_id).toBe(mgr.body.user.id);
+      expect(row.action).toBe("report.exported");
+      expect(row.entity).toBe("report");
+      expect(row.entity_id).toBeNull();
+    }
   });
 });
