@@ -932,7 +932,8 @@ export const messages = {
     } satisfies ReasonMessages,
     reports: {
     revenue: {
-      defaultDocumentTitle: "Revenue Report",
+      defaultDocumentTitle: "Revenue",
+      headingPrefix: "Revenue",
       controlsHeading: "Report scope and period",
       scopeLabel: "Scope",
       allBranchesOption: "All branches",
@@ -960,6 +961,7 @@ export const messages = {
         rangeTooLong: "Date range cannot exceed 366 days.",
       },
       states: {
+        initialLoading: "Loading…",
         loading: "Loading revenue report...",
         loadErrorPrefix: "Unable to load revenue report.",
         updating: "Updating",
@@ -1162,7 +1164,8 @@ export const messages = {
       custom: "Custom",
     },
     revenue: {
-      defaultDocumentTitle: "Revenue Report",
+      defaultDocumentTitle: "Revenue",
+      headingPrefix: "Revenue",
       controlsHeading: "Report scope and period",
       scopeLabel: "Scope",
       allBranchesOption: "All branches",
@@ -1190,6 +1193,7 @@ export const messages = {
         rangeTooLong: "Date range cannot exceed 366 days.",
       },
       states: {
+        initialLoading: "Loading…",
         loading: "Loading revenue report...",
         loadErrorPrefix: "Unable to load revenue report.",
         updating: "Updating",
@@ -1284,9 +1288,10 @@ export const messages = {
       },
     },
     payoutBalances: {
-      defaultDocumentTitle: "Payout Balances Report",
+      defaultDocumentTitle: "Payout balances",
       headingPrefix: "Payout balances",
       states: {
+        initialLoading: "Loading…",
         loading: "Loading payout balances report...",
         loadErrorPrefix: "Unable to load payout balances report.",
         updating: "Updating",
@@ -1360,6 +1365,24 @@ export const messages = {
         nonePlaceholder: "—",
       },
     },
+    csvExport: {
+      billsButton: "Download bills (CSV)",
+      payoutsButton: "Download payouts (CSV)",
+      billsNote: "Includes voided bills, marked Voided.",
+      payoutsNote: "Includes reversed payouts, marked Reversed.",
+      financialDataNote: "Contains financial data. Store the file securely.",
+      disabledLoading: "Wait for the report to finish loading",
+      disabledFailed: "The report could not be loaded. Retry first.",
+      disabledOutOfDate: "The report is out of date. Choose a valid period.",
+      preparing: "Preparing file…",
+      downloadStarted: "Download started.",
+      cancelled: "Export cancelled.",
+      cancelledReportChanged: "Export cancelled because the report changed.",
+      errors: {
+        downloadIncomplete:
+          "The download did not finish. The file may be incomplete, so try again.",
+      },
+    },
   },
   errors: {
     INVALID_CREDENTIALS: "Invalid username or password.",
@@ -1428,16 +1451,10 @@ export const messages = {
     PAYOUT_ALREADY_REVERSED: "This payout has already been reversed.",
     PAYOUT_CLOCK_CONFLICT:
       "The payout could not be reversed right now. Please try again in a moment.",
-    EXPORT_TOO_LARGE:
-      "This export has too many rows. Choose a shorter date range or a single branch and try again.",
-    exportTooLargeWithMaxRows: (formattedMaxRows: string) =>
-      `This export exceeds the maximum of ${formattedMaxRows} rows. Choose a shorter date range or a single branch and try again.`,
-    EXPORT_BUSY:
-      "Another export is currently running. Please wait a moment and try again.",
-    exportBusyWithRetry: (seconds: number) =>
-      `Another export is currently running. Please try again in ${seconds} seconds.`,
+    EXPORT_TOO_LARGE: "This period has too many rows. Choose a shorter period.",
+    EXPORT_BUSY: "Another export is running. Try again in a few seconds.",
     EXPORT_TIMEOUT:
-      "The export took too long to complete. Choose a shorter date range or a single branch and try again.",
+      "The export took too long. Choose a shorter period and try again.",
     NOT_FOUND: "The requested item or branch was not found.",
     SERVICE_UNAVAILABLE:
       "Authentication service is temporarily busy. Please try again.",
@@ -1526,16 +1543,6 @@ export function extractMaxAmountEgp(details: unknown): number | null {
     return null;
   }
   const raw = (details as { maxAmountEgp?: unknown }).maxAmountEgp;
-  return typeof raw === "number" && Number.isSafeInteger(raw) && raw > 0
-    ? raw
-    : null;
-}
-
-export function extractExportMaxRows(details: unknown): number | null {
-  if (typeof details !== "object" || details === null || Array.isArray(details)) {
-    return null;
-  }
-  const raw = (details as { maxRows?: unknown }).maxRows;
   return typeof raw === "number" && Number.isSafeInteger(raw) && raw > 0
     ? raw
     : null;
@@ -1692,19 +1699,10 @@ export function mapApiErrorToMessage(error: ApiErrorInfo): string {
       return messages.errors.PAYOUT_ALREADY_REVERSED;
     case "PAYOUT_CLOCK_CONFLICT":
       return messages.errors.PAYOUT_CLOCK_CONFLICT;
-    case "EXPORT_TOO_LARGE": {
-      const maxRows = extractExportMaxRows(error.details);
-      return maxRows !== null
-        ? messages.errors.exportTooLargeWithMaxRows(
-            egpLimitFormatter.format(maxRows),
-          )
-        : messages.errors.EXPORT_TOO_LARGE;
-    }
+    case "EXPORT_TOO_LARGE":
+      return messages.errors.EXPORT_TOO_LARGE;
     case "EXPORT_BUSY":
-      return typeof error.retryAfterSeconds === "number" &&
-        error.retryAfterSeconds > 0
-        ? messages.errors.exportBusyWithRetry(error.retryAfterSeconds)
-        : messages.errors.EXPORT_BUSY;
+      return messages.errors.EXPORT_BUSY;
     case "EXPORT_TIMEOUT":
       return messages.errors.EXPORT_TIMEOUT;
     case "NOT_FOUND":
@@ -1755,6 +1753,32 @@ export function mapPayoutApiErrorToMessage(error: ApiErrorInfo): string {
   }
   if (error.code === "DOCTOR_NOT_FOUND") {
     return messages.payouts.errors.DOCTOR_NOT_FOUND;
+  }
+  return mapApiErrorToMessage(error);
+}
+
+/**
+ * Maps CSV export errors without exposing server details, row limits,
+ * Retry-After seconds, filenames, or billing-specific timeout wording.
+ */
+export function mapCsvExportApiErrorToMessage(error: ApiErrorInfo): string {
+  if (error.code === "EXPORT_TOO_LARGE") {
+    return messages.errors.EXPORT_TOO_LARGE;
+  }
+  if (error.code === "EXPORT_BUSY") {
+    return messages.errors.EXPORT_BUSY;
+  }
+  if (error.code === "EXPORT_TIMEOUT") {
+    return messages.errors.EXPORT_TIMEOUT;
+  }
+  if (
+    error.isNetworkError ||
+    error.code === "NETWORK_ERROR" ||
+    error.isTimeout ||
+    error.code === "TIMEOUT" ||
+    error.code === "TRANSFER_FAILED"
+  ) {
+    return messages.reports.csvExport.errors.downloadIncomplete;
   }
   return mapApiErrorToMessage(error);
 }

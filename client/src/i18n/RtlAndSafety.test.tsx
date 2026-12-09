@@ -704,6 +704,12 @@ describe("RTL readiness, mixed Arabic/English display, and static client safety 
     expect(
       await screen.findByTestId("summary-total-revenue"),
     ).toHaveAttribute("dir", "ltr");
+    expect(
+      screen.getByRole("button", { name: messages.reports.csvExport.billsButton }),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId("csv-export-notes")).toHaveTextContent(
+      `${messages.reports.csvExport.billsNote} ${messages.reports.csvExport.financialDataNote}`,
+    );
     expect(screen.getByTestId("revenue-chart-group")).toHaveAttribute(
       "dir",
       "ltr",
@@ -804,6 +810,12 @@ describe("RTL readiness, mixed Arabic/English display, and static client safety 
     expect(
       await screen.findByTestId("payout-summary-owed"),
     ).toHaveAttribute("dir", "ltr");
+    expect(
+      screen.getByRole("button", { name: messages.reports.csvExport.payoutsButton }),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId("csv-export-notes")).toHaveTextContent(
+      `${messages.reports.csvExport.payoutsNote} ${messages.reports.csvExport.financialDataNote}`,
+    );
     const branchRow = screen.getByTestId("payout-branch-row-1");
     expect(
       within(branchRow).getByText("الفرع الرئيسي Downtown"),

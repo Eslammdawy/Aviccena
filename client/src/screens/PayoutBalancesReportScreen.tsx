@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useNavigate } from "react-router-dom";
 import { ApiError } from "../api/client";
 import {
@@ -23,9 +30,11 @@ import {
 } from "../workspace/WorkspaceDataContext";
 import { PayoutBalancesSummaryCards } from "./reports/PayoutBalancesSummaryCards";
 import { PayoutBalancesTables } from "./reports/PayoutBalancesTables";
+import { ReportCsvExportControl } from "./reports/ReportCsvExportControl";
 import { ReportHeaderCard } from "./reports/ReportHeaderCard";
 import { ReportsSubNav } from "./reports/ReportsSubNav";
 import { RevenueReportControls } from "./reports/RevenueReportControls";
+import { useReportCsvExport } from "./reports/useReportCsvExport";
 import {
   DEFAULT_REPORT_SCOPE,
   EMPTY_CACHED_BRANCHES,
@@ -104,6 +113,7 @@ export function PayoutBalancesReportScreen() {
 
   const stateRef = useRef(state);
   stateRef.current = state;
+  const onReportSelectionOrRefreshRef = useRef<() => void>(() => {});
 
   useEffect(() => {
     isCleanedUpRef.current = false;
@@ -163,6 +173,9 @@ export function PayoutBalancesReportScreen() {
     }
 
     const isPreset = stateRef.current.preset !== "custom";
+    if (isPreset) {
+      onReportSelectionOrRefreshRef.current();
+    }
     setState((prev) => ({
       ...prev,
       todayCairoAnchor: currentCairoToday,
@@ -397,6 +410,13 @@ export function PayoutBalancesReportScreen() {
     });
   }, [effectiveBranches, state.todayCairoAnchor]);
 
+  // Keep neutral document title when nothing is loaded
+  useLayoutEffect(() => {
+    if (loadedState === null) {
+      document.title = messages.reports.payoutBalances.defaultDocumentTitle;
+    }
+  }, [loadedState]);
+
   // Reset document title on unmount
   useEffect(() => {
     return () => {
@@ -410,72 +430,6 @@ export function PayoutBalancesReportScreen() {
       headingRef.current?.focus();
     }
   }, [loadedState, pendingFocusHeading]);
-
-  const handleScopeChange = (nextScope: ReportScopeSelection): void => {
-    userChangedSelectionRef.current = true;
-    setRolloverAnnouncement("");
-    setScope(nextScope);
-  };
-
-  const handlePresetChange = (nextPreset: PayoutBalancesReportPreset): void => {
-    userChangedSelectionRef.current = true;
-    setRolloverAnnouncement("");
-    const currentToday = getCairoTodayDate();
-    setState((prev) => {
-      if (nextPreset === "custom") {
-        const currentRange =
-          prev.preset === "custom"
-            ? { fromDate: prev.customFromDate, toDate: prev.customToDate }
-            : computePresetDateRange(prev.preset, currentToday);
-        return {
-          ...prev,
-          preset: "custom",
-          customFromDate: currentRange.fromDate,
-          customToDate: currentRange.toDate,
-          todayCairoAnchor: currentToday,
-        };
-      }
-      return {
-        ...prev,
-        preset: nextPreset,
-        todayCairoAnchor: currentToday,
-      };
-    });
-  };
-
-  const handleCustomFromDateChange = (nextFromDate: string): void => {
-    userChangedSelectionRef.current = true;
-    setRolloverAnnouncement("");
-    setState((prev) => ({
-      ...prev,
-      preset: "custom",
-      customFromDate: nextFromDate,
-    }));
-  };
-
-  const handleCustomToDateChange = (nextToDate: string): void => {
-    userChangedSelectionRef.current = true;
-    setRolloverAnnouncement("");
-    setState((prev) => ({
-      ...prev,
-      preset: "custom",
-      customToDate: nextToDate,
-    }));
-  };
-
-  const handleRefresh = (): void => {
-    const rolledOver = checkCairoDateRollover();
-    if (!rolledOver) {
-      setReloadNonce((n) => n + 1);
-    }
-  };
-
-  const handleToggleOnlyAttentionNeeded = (next: boolean): void => {
-    setState((prev) => ({
-      ...prev,
-      onlyAttentionNeeded: next,
-    }));
-  };
 
   const isSelectionMismatch = useMemo(() => {
     if (!loadedState) {
@@ -504,6 +458,119 @@ export function PayoutBalancesReportScreen() {
   const isOutOfDate =
     loadedState !== null &&
     (isReloading || customValidationCode !== null || isSelectionMismatch);
+
+  const handleDeletedBranch404 = useCallback((): void => {
+    preserveNoticeOnNextReloadRef.current = true;
+    setNeutralNotice(messages.reports.revenue.deletedBranchNotice);
+    setScope({ kind: "all" });
+    void refreshBranches();
+  }, [refreshBranches, setScope]);
+
+  const csvExport = useReportCsvExport({
+    kind: "payouts",
+    loadedPeriod: loadedState?.report.period ?? null,
+    isInitialLoading: loadedState === null && isReloading,
+    isReloading,
+    hasLoadError: loadError !== null,
+    isOutOfDate,
+    hasInvalidCustomRange:
+      state.preset === "custom" && customValidationCode !== null,
+    checkSessionNow,
+    setWorkspaceNotice,
+    navigate,
+    registerCleanup,
+    onDeletedBranch404: handleDeletedBranch404,
+  });
+
+  onReportSelectionOrRefreshRef.current = csvExport.onReportSelectionOrRefresh;
+
+  const handleScopeChange = (nextScope: ReportScopeSelection): void => {
+    const isSameScope =
+      (scope.kind === "all" && nextScope.kind === "all") ||
+      (scope.kind === "branch" &&
+        nextScope.kind === "branch" &&
+        scope.branchId === nextScope.branchId);
+    if (isSameScope) {
+      return;
+    }
+    csvExport.onReportSelectionOrRefresh();
+    userChangedSelectionRef.current = true;
+    setRolloverAnnouncement("");
+    setScope(nextScope);
+  };
+
+  const handlePresetChange = (nextPreset: PayoutBalancesReportPreset): void => {
+    if (nextPreset === state.preset) {
+      return;
+    }
+    csvExport.onReportSelectionOrRefresh();
+    userChangedSelectionRef.current = true;
+    setRolloverAnnouncement("");
+    const currentToday = getCairoTodayDate();
+    setState((prev) => {
+      if (nextPreset === "custom") {
+        const currentRange =
+          prev.preset === "custom"
+            ? { fromDate: prev.customFromDate, toDate: prev.customToDate }
+            : computePresetDateRange(prev.preset, currentToday);
+        return {
+          ...prev,
+          preset: "custom",
+          customFromDate: currentRange.fromDate,
+          customToDate: currentRange.toDate,
+          todayCairoAnchor: currentToday,
+        };
+      }
+      return {
+        ...prev,
+        preset: nextPreset,
+        todayCairoAnchor: currentToday,
+      };
+    });
+  };
+
+  const handleCustomFromDateChange = (nextFromDate: string): void => {
+    if (state.preset === "custom" && nextFromDate === state.customFromDate) {
+      return;
+    }
+    csvExport.onReportSelectionOrRefresh();
+    userChangedSelectionRef.current = true;
+    setRolloverAnnouncement("");
+    setState((prev) => ({
+      ...prev,
+      preset: "custom",
+      customFromDate: nextFromDate,
+    }));
+  };
+
+  const handleCustomToDateChange = (nextToDate: string): void => {
+    if (state.preset === "custom" && nextToDate === state.customToDate) {
+      return;
+    }
+    csvExport.onReportSelectionOrRefresh();
+    userChangedSelectionRef.current = true;
+    setRolloverAnnouncement("");
+    setState((prev) => ({
+      ...prev,
+      preset: "custom",
+      customToDate: nextToDate,
+    }));
+  };
+
+  const handleRefresh = (): void => {
+    csvExport.onReportSelectionOrRefresh();
+    const rolledOver = checkCairoDateRollover();
+    if (!rolledOver) {
+      setReloadNonce((n) => n + 1);
+    }
+  };
+
+  const handleToggleOnlyAttentionNeeded = (next: boolean): void => {
+    setState((prev) => ({
+      ...prev,
+      onlyAttentionNeeded: next,
+    }));
+  };
 
   return (
     <div className="space-y-4">
@@ -576,15 +643,45 @@ export function PayoutBalancesReportScreen() {
         {rolloverAnnouncement}
       </div>
 
-      {loadedState === null && isReloading ? (
-        <section
-          role="status"
-          aria-live="polite"
-          className="rounded-xl border border-slate-200 bg-white p-6 text-sm text-slate-600 shadow-xs text-start"
-        >
-          {messages.reports.payoutBalances.states.loading}
-        </section>
-      ) : null}
+      <ReportHeaderCard
+        headingId="payout-balances-report-heading"
+        neutralTitle={messages.reports.payoutBalances.headingPrefix}
+        titlePrefix={messages.reports.payoutBalances.headingPrefix}
+        period={loadedState?.report.period ?? null}
+        loadedScopeName={loadedState?.loadedScopeName ?? null}
+        loadedPreset={loadedState?.loadedPreset ?? null}
+        todayCairo={state.todayCairoAnchor}
+        isInitialLoading={loadedState === null && isReloading}
+        isOutOfDate={isOutOfDate}
+        isReloading={isReloading}
+        headingRef={headingRef}
+        initialLoadingLabel={
+          messages.reports.payoutBalances.states.initialLoading
+        }
+        outOfDateBadgeLabel={
+          messages.reports.payoutBalances.states.outOfDateBadge
+        }
+        outOfDateDescription={
+          messages.reports.payoutBalances.states.outOfDateDescription
+        }
+        updatingLabel={messages.reports.payoutBalances.states.updating}
+        actions={
+          <ReportCsvExportControl
+            kind="payouts"
+            idPrefix="payout-balances"
+            hasLoadedReport={loadedState !== null}
+            isPreparing={csvExport.isPreparing}
+            disabledReason={csvExport.disabledReason}
+            errorMessage={csvExport.errorMessage}
+            statusNote={csvExport.statusNote}
+            liveAnnouncement={csvExport.liveAnnouncement}
+            downloadButtonRef={csvExport.downloadButtonRef}
+            errorBannerRef={csvExport.errorBannerRef}
+            onDownload={csvExport.startExport}
+            onCancel={csvExport.cancelExport}
+          />
+        }
+      />
 
       {loadedState !== null ? (
         <div
@@ -592,24 +689,6 @@ export function PayoutBalancesReportScreen() {
           data-testid="payout-balances-report-content"
           className={`space-y-4 ${isReloading ? "opacity-60" : ""}`}
         >
-          <ReportHeaderCard
-            titlePrefix={messages.reports.payoutBalances.headingPrefix}
-            period={loadedState.report.period}
-            loadedScopeName={loadedState.loadedScopeName}
-            loadedPreset={loadedState.loadedPreset}
-            todayCairo={state.todayCairoAnchor}
-            isOutOfDate={isOutOfDate}
-            isReloading={isReloading}
-            headingRef={headingRef}
-            outOfDateBadgeLabel={
-              messages.reports.payoutBalances.states.outOfDateBadge
-            }
-            outOfDateDescription={
-              messages.reports.payoutBalances.states.outOfDateDescription
-            }
-            updatingLabel={messages.reports.payoutBalances.states.updating}
-          />
-
           <PayoutBalancesSummaryCards
             totals={loadedState.report.totals}
             period={loadedState.report.period}

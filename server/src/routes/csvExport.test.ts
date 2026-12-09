@@ -2299,4 +2299,139 @@ describe("Step 5.5a manager CSV export endpoints", () => {
     expect(parseStrictCrlfCsv(await readResponseUtf8WithBom(followUpRes))).toHaveLength(16);
     expect(tracker.getOpenCount()).toBe(0);
   });
+
+  it("releases snapshot and export slot immediately after fetch AbortController abort so a second export can start immediately", async () => {
+    const currentNowMs = Date.parse("2026-12-09T10:00:00Z");
+    const { db, seeded } = setupTestDb(currentNowMs);
+    const tracker = createTrackedSnapshotFactory(db);
+
+    const insertTx = db.prepare(
+      `INSERT INTO transactions (
+        reference, idempotency_key, branch_id, reservation_id, doctor_id, business_date,
+        amount, patient_source, clinic_rate_bp, platform_rate_bp, doctor_rate_bp,
+        clinic_amount, platform_amount, doctor_amount, payment_method, created_by, created_at
+      ) VALUES (?, ?, ?, NULL, ?, '2026-12-01', 100, 'clinic', 3000, 0, 7000, 30, 0, 70, 'cash', ?, '2026-12-01T10:00:00+02:00')`,
+    );
+    const insertPayout = db.prepare(
+      `INSERT INTO doctor_payouts (
+        reference, idempotency_key, branch_id, doctor_id, for_date,
+        amount, method, created_by, created_at
+      ) VALUES (?, ?, ?, ?, '2026-12-01', 50, 'cash', ?, '2026-12-01T11:00:00+02:00')`,
+    );
+    db.transaction(() => {
+      for (let i = 1; i <= 15; i += 1) {
+        const padded = String(i).padStart(4, "0");
+        insertTx.run(
+          `BR1-INV-2026-${padded}`,
+          `89898989-8989-4898-8898-89898989${padded}`,
+          seeded.branch1Id,
+          seeded.doc1AId,
+          seeded.recId,
+        );
+        insertPayout.run(
+          `BR1-PAY-2026-${padded}`,
+          `90909090-9090-4909-8909-90909090${padded}`,
+          seeded.branch1Id,
+          seeded.doc1AId,
+          seeded.recId,
+        );
+      }
+    })();
+
+    const { createReportsRouter } = await import("./reports.js");
+    const express = (await import("express")).default;
+    const standalone = express();
+    let chunk1Reached!: () => void;
+    let chunk1Promise = new Promise<void>((resolve) => {
+      chunk1Reached = resolve;
+    });
+    let releaseChunk1!: () => void;
+    let holdOnChunk1 = false;
+
+    standalone.use((req, _res, next) => {
+      req.auth = {
+        user: {
+          id: seeded.managerId,
+          username: "mgr_abort_check",
+          fullName: "Manager Abort",
+          role: "manager",
+          defaultBranchId: null,
+          mustChangePassword: false,
+        },
+        session: {
+          id: 1,
+          userId: seeded.managerId,
+          createdAt: "2026-12-09T10:00:00+02:00",
+          lastActivityAt: "2026-12-09T10:00:00+02:00",
+          idleExpiresAt: "2026-12-09T10:30:00+02:00",
+          absoluteExpiresAt: "2026-12-09T22:00:00+02:00",
+        },
+        allowedBranches: [],
+        allowedBranchIds: new Set([seeded.branch1Id, seeded.branch2Id, seeded.branch3Id]),
+      };
+      next();
+    });
+    standalone.use(
+      "/api/reports",
+      createReportsRouter({
+        db,
+        now: () => new Date(currentNowMs),
+        snapshotReaderFactory: tracker.factory,
+        exportMaxConcurrent: 1,
+        exportChunkSize: 5,
+        onBeforeExportChunk: async ({ chunkIndex }) => {
+          if (holdOnChunk1 && chunkIndex === 1) {
+            chunk1Reached();
+            await new Promise<void>((resolve) => {
+              releaseChunk1 = resolve;
+            });
+          }
+        },
+      }),
+    );
+
+    const srv = await startTestServer(standalone);
+    servers.push(srv);
+
+    for (const endpoint of ["bills.csv", "payouts.csv"] as const) {
+      holdOnChunk1 = true;
+      chunk1Promise = new Promise<void>((resolve) => {
+        chunk1Reached = resolve;
+      });
+      const abortController = new AbortController();
+      const abortedFetchPromise = fetch(
+        `${srv.baseUrl}/api/reports/${endpoint}?scope=all&fromDate=2026-12-01&toDate=2026-12-09`,
+        { signal: abortController.signal },
+      )
+        .then(async (res) => {
+          await res.text();
+        })
+        .catch((err: unknown) => err);
+
+      await chunk1Promise;
+      expect(tracker.getOpenCount()).toBe(1);
+
+      abortController.abort();
+      await abortedFetchPromise;
+      releaseChunk1();
+
+      await new Promise<void>((resolve) => {
+        const poll = () => {
+          if (tracker.getOpenCount() === 0) resolve();
+          else setTimeout(poll, 10);
+        };
+        poll();
+      });
+
+      holdOnChunk1 = false;
+      const immediateSecond = await fetch(
+        `${srv.baseUrl}/api/reports/${endpoint}?scope=all&fromDate=2026-12-01&toDate=2026-12-09`,
+      );
+      expect(immediateSecond.status).toBe(200);
+      expect(
+        parseStrictCrlfCsv(await readResponseUtf8WithBom(immediateSecond)),
+      ).toHaveLength(16);
+      expect(tracker.getOpenCount()).toBe(0);
+    }
+  });
 });

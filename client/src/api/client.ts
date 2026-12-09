@@ -105,6 +105,22 @@ export interface ApiRequestOptions {
   timeoutMs?: number;
 }
 
+export interface ApiBlobRequestOptions {
+  method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+  signal?: AbortSignal;
+  skipAuthHandling?: boolean;
+  scopedBranchId?: number;
+  timeoutMs?: number;
+  accept?: string;
+  expectedContentTypePrefix?: string;
+}
+
+export interface ApiBlobResponse {
+  readonly blob: Blob;
+  readonly contentDisposition: string | null;
+  readonly contentType: string;
+}
+
 function parseRetryAfterSeconds(headerValue: string | null): number | undefined {
   if (!headerValue) {
     return undefined;
@@ -124,11 +140,84 @@ function isAbortLikeError(err: unknown, signal: AbortSignal): boolean {
   return err instanceof DOMException && err.name === "AbortError";
 }
 
-export async function apiRequest<T>(
-  path: string,
-  options: ApiRequestOptions = {},
+function syncServerClockFromResponse(response: Response): void {
+  const serverDateHeader = response.headers.get("date");
+  if (serverDateHeader !== null) {
+    const parsedServerMs = Date.parse(serverDateHeader);
+    if (Number.isFinite(parsedServerMs)) {
+      serverClockOffsetMs = parsedServerMs - Date.now();
+    }
+  }
+}
+
+async function parseJsonIfPresent(response: Response): Promise<unknown> {
+  const contentType = response.headers.get("content-type") ?? "";
+  const isJson = contentType.toLowerCase().includes("application/json");
+  if (!isJson || response.status === 204) {
+    return null;
+  }
+  try {
+    return (await response.json()) as unknown;
+  } catch {
+    return null;
+  }
+}
+
+async function throwApiErrorForFailedResponse(
+  response: Response,
+  options: { skipAuthHandling?: boolean; scopedBranchId?: number },
+): Promise<never> {
+  const parsedBody = await parseJsonIfPresent(response);
+  const errorObj = (parsedBody as StructuredErrorPayload | null)?.error;
+  const code =
+    typeof errorObj?.code === "string" && errorObj.code.length > 0
+      ? errorObj.code
+      : "UNKNOWN_ERROR";
+  const serverMessage =
+    typeof errorObj?.message === "string" && errorObj.message.length > 0
+      ? errorObj.message
+      : response.statusText || "Request failed";
+  const retryAfterSeconds = parseRetryAfterSeconds(
+    response.headers.get("retry-after"),
+  );
+
+  if (!options.skipAuthHandling) {
+    if (response.status === 401) {
+      registeredAuthHandlers.onUnauthorized?.();
+    } else if (
+      response.status === 403 &&
+      code === "PASSWORD_CHANGE_REQUIRED"
+    ) {
+      registeredAuthHandlers.onPasswordChangeRequired?.();
+    } else if (
+      response.status === 403 &&
+      code === "FORBIDDEN" &&
+      options.scopedBranchId !== undefined
+    ) {
+      registeredAuthHandlers.onBranchForbidden?.(options.scopedBranchId);
+    }
+  }
+
+  throw new ApiError({
+    status: response.status,
+    code,
+    serverMessage,
+    retryAfterSeconds,
+    details: errorObj?.details,
+  });
+}
+
+async function executeWithRequestLifecycle<T>(
+  options: {
+    signal?: AbortSignal;
+    timeoutMs?: number;
+  },
+  run: (ctx: {
+    signal: AbortSignal;
+    isTimedOut: () => boolean;
+  }) => Promise<T>,
+  mapNonApiError?: (err: unknown, ctx: { signal: AbortSignal; timedOut: boolean }) => ApiError,
 ): Promise<T> {
-  const method = options.method ?? "GET";
   const requestController = new AbortController();
   activeRequestControllers.add(requestController);
 
@@ -162,85 +251,10 @@ export async function apiRequest<T>(
   }
 
   try {
-    const headers: Record<string, string> = {
-      Accept: "application/json",
-    };
-
-    let serializedBody: string | undefined;
-    if (options.body !== undefined) {
-      headers["Content-Type"] = "application/json";
-      serializedBody = JSON.stringify(options.body);
-    }
-
-    const response = await fetch(path, {
-      method,
-      credentials: "same-origin",
-      headers,
-      body: serializedBody,
+    return await run({
       signal: requestController.signal,
+      isTimedOut: () => timedOut,
     });
-
-    const serverDateHeader = response.headers.get("date");
-    if (serverDateHeader !== null) {
-      const parsedServerMs = Date.parse(serverDateHeader);
-      if (Number.isFinite(parsedServerMs)) {
-        serverClockOffsetMs = parsedServerMs - Date.now();
-      }
-    }
-
-    const contentType = response.headers.get("content-type") ?? "";
-    const isJson = contentType.toLowerCase().includes("application/json");
-    let parsedBody: unknown = null;
-
-    if (isJson && response.status !== 204) {
-      try {
-        parsedBody = (await response.json()) as unknown;
-      } catch {
-        parsedBody = null;
-      }
-    }
-
-    if (!response.ok) {
-      const errorObj = (parsedBody as StructuredErrorPayload | null)?.error;
-      const code =
-        typeof errorObj?.code === "string" && errorObj.code.length > 0
-          ? errorObj.code
-          : "UNKNOWN_ERROR";
-      const serverMessage =
-        typeof errorObj?.message === "string" && errorObj.message.length > 0
-          ? errorObj.message
-          : response.statusText || "Request failed";
-      const retryAfterSeconds = parseRetryAfterSeconds(
-        response.headers.get("retry-after"),
-      );
-
-      if (!options.skipAuthHandling) {
-        if (response.status === 401) {
-          registeredAuthHandlers.onUnauthorized?.();
-        } else if (
-          response.status === 403 &&
-          code === "PASSWORD_CHANGE_REQUIRED"
-        ) {
-          registeredAuthHandlers.onPasswordChangeRequired?.();
-        } else if (
-          response.status === 403 &&
-          code === "FORBIDDEN" &&
-          options.scopedBranchId !== undefined
-        ) {
-          registeredAuthHandlers.onBranchForbidden?.(options.scopedBranchId);
-        }
-      }
-
-      throw new ApiError({
-        status: response.status,
-        code,
-        serverMessage,
-        retryAfterSeconds,
-        details: errorObj?.details,
-      });
-    }
-
-    return parsedBody as T;
   } catch (err) {
     if (err instanceof ApiError) {
       throw err;
@@ -266,6 +280,10 @@ export async function apiRequest<T>(
       });
     }
 
+    if (mapNonApiError) {
+      throw mapNonApiError(err, { signal: requestController.signal, timedOut });
+    }
+
     throw new ApiError({
       status: 0,
       code: "NETWORK_ERROR",
@@ -282,4 +300,137 @@ export async function apiRequest<T>(
       externalSignal.removeEventListener("abort", onExternalAbort);
     }
   }
+}
+
+export async function apiRequest<T>(
+  path: string,
+  options: ApiRequestOptions = {},
+): Promise<T> {
+  const method = options.method ?? "GET";
+
+  return await executeWithRequestLifecycle(options, async ({ signal }) => {
+    const headers: Record<string, string> = {
+      Accept: "application/json",
+    };
+
+    let serializedBody: string | undefined;
+    if (options.body !== undefined) {
+      headers["Content-Type"] = "application/json";
+      serializedBody = JSON.stringify(options.body);
+    }
+
+    const response = await fetch(path, {
+      method,
+      credentials: "same-origin",
+      headers,
+      body: serializedBody,
+      signal,
+    });
+
+    syncServerClockFromResponse(response);
+
+    if (!response.ok) {
+      await throwApiErrorForFailedResponse(response, options);
+    }
+
+    const parsedBody = await parseJsonIfPresent(response);
+    return parsedBody as T;
+  });
+}
+
+export async function apiBlobRequest(
+  path: string,
+  options: ApiBlobRequestOptions = {},
+): Promise<ApiBlobResponse> {
+  const method = options.method ?? "GET";
+
+  return await executeWithRequestLifecycle(
+    options,
+    async ({ signal, isTimedOut }) => {
+      const response = await fetch(path, {
+        method,
+        credentials: "same-origin",
+        headers: {
+          Accept: options.accept ?? "text/csv, application/json",
+        },
+        signal,
+      });
+
+      syncServerClockFromResponse(response);
+
+      if (!response.ok) {
+        await throwApiErrorForFailedResponse(response, options);
+      }
+
+      const contentType = response.headers.get("content-type") ?? "";
+      if (
+        options.expectedContentTypePrefix &&
+        !contentType
+          .toLowerCase()
+          .startsWith(options.expectedContentTypePrefix.toLowerCase())
+      ) {
+        throw new ApiError({
+          status: response.status,
+          code: "TRANSFER_FAILED",
+          serverMessage: "Unexpected content type",
+        });
+      }
+
+      let blob: Blob;
+      try {
+        blob = await response.blob();
+      } catch (err) {
+        if (isTimedOut()) {
+          throw new ApiError({
+            status: 0,
+            code: "TIMEOUT",
+            serverMessage: "Request timed out",
+            isTimeout: true,
+            isAborted: false,
+            isNetworkError: false,
+          });
+        }
+        if (isAbortLikeError(err, signal)) {
+          throw new ApiError({
+            status: 0,
+            code: "ABORTED",
+            serverMessage: "Request aborted",
+            isAborted: true,
+          });
+        }
+        throw new ApiError({
+          status: 0,
+          code: "TRANSFER_FAILED",
+          serverMessage: "Transfer failed",
+          isNetworkError: false,
+        });
+      }
+
+      if (isTimedOut()) {
+        throw new ApiError({
+          status: 0,
+          code: "TIMEOUT",
+          serverMessage: "Request timed out",
+          isTimeout: true,
+          isAborted: false,
+          isNetworkError: false,
+        });
+      }
+
+      if (signal.aborted) {
+        throw new ApiError({
+          status: 0,
+          code: "ABORTED",
+          serverMessage: "Request aborted",
+          isAborted: true,
+        });
+      }
+
+      return {
+        blob,
+        contentDisposition: response.headers.get("content-disposition"),
+        contentType,
+      };
+    },
+  );
 }

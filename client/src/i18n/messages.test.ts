@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import {
   extractVoidReasonFieldError,
   mapApiErrorToMessage,
+  mapCsvExportApiErrorToMessage,
   mapPayoutApiErrorToMessage,
   messages,
 } from "./messages";
@@ -469,47 +470,39 @@ describe("client API error messages", () => {
     }
   });
 
-  it("maps EXPORT_TOO_LARGE, EXPORT_BUSY, and EXPORT_TIMEOUT safely without leaks", () => {
-    const tooLargeWithMax = mapApiErrorToMessage({
+  it("maps EXPORT_TOO_LARGE, EXPORT_BUSY, and EXPORT_TIMEOUT to static strings without maxRows, Retry-After, or leaks, and checks source for display leaks", () => {
+    const tooLargeWithDetails = mapApiErrorToMessage({
       code: "EXPORT_TOO_LARGE",
       serverMessage: "Secret patient 150000",
       details: { maxRows: 100000 },
       isNetworkError: false,
     });
-    expect(tooLargeWithMax).toBe(
-      "This export exceeds the maximum of 100,000 rows. Choose a shorter date range or a single branch and try again.",
+    expect(tooLargeWithDetails).toBe(
+      "This period has too many rows. Choose a shorter period.",
     );
-    expect(tooLargeWithMax).not.toContain("Secret");
-
-    for (const badDetails of [
-      undefined,
-      null,
-      {},
-      { maxRows: 0 },
-      { maxRows: -5 },
-      { maxRows: 1.5 },
-      { maxRows: "100000" },
-    ]) {
-      expect(
-        mapApiErrorToMessage({
-          code: "EXPORT_TOO_LARGE",
-          serverMessage: "ignored",
-          details: badDetails,
-          isNetworkError: false,
-        }),
-      ).toBe(messages.errors.EXPORT_TOO_LARGE);
-    }
+    expect(tooLargeWithDetails).toBe(messages.errors.EXPORT_TOO_LARGE);
+    expect(tooLargeWithDetails).not.toContain("Secret");
+    expect(tooLargeWithDetails).not.toMatch(/\d/);
 
     expect(
       mapApiErrorToMessage({
-        code: "EXPORT_BUSY",
+        code: "EXPORT_TOO_LARGE",
         serverMessage: "ignored",
-        retryAfterSeconds: 5,
         isNetworkError: false,
       }),
-    ).toBe(
-      "Another export is currently running. Please try again in 5 seconds.",
+    ).toBe(messages.errors.EXPORT_TOO_LARGE);
+
+    const busyWithRetryAfter = mapApiErrorToMessage({
+      code: "EXPORT_BUSY",
+      serverMessage: "ignored",
+      retryAfterSeconds: 5,
+      isNetworkError: false,
+    });
+    expect(busyWithRetryAfter).toBe(
+      "Another export is running. Try again in a few seconds.",
     );
+    expect(busyWithRetryAfter).toBe(messages.errors.EXPORT_BUSY);
+    expect(busyWithRetryAfter).not.toMatch(/\d/);
 
     expect(
       mapApiErrorToMessage({
@@ -519,13 +512,140 @@ describe("client API error messages", () => {
       }),
     ).toBe(messages.errors.EXPORT_BUSY);
 
+    const timeoutExportMsg = mapApiErrorToMessage({
+      code: "EXPORT_TIMEOUT",
+      serverMessage: "Export failed after 60s",
+      isNetworkError: false,
+    });
+    expect(timeoutExportMsg).toBe(
+      "The export took too long. Choose a shorter period and try again.",
+    );
+    expect(timeoutExportMsg).toBe(messages.errors.EXPORT_TIMEOUT);
+    expect(timeoutExportMsg).not.toMatch(/\d/);
+
+    // Dedicated CSV export mapper
+    for (const exportErr of [
+      {
+        code: "EXPORT_TOO_LARGE",
+        serverMessage: "100000 rows",
+        details: { maxRows: 100000 },
+        isNetworkError: false,
+        expected: "This period has too many rows. Choose a shorter period.",
+      },
+      {
+        code: "EXPORT_BUSY",
+        serverMessage: "Retry in 5s",
+        retryAfterSeconds: 5,
+        isNetworkError: false,
+        expected: "Another export is running. Try again in a few seconds.",
+      },
+      {
+        code: "EXPORT_TIMEOUT",
+        serverMessage: "Timed out after 60s",
+        isNetworkError: false,
+        expected: "The export took too long. Choose a shorter period and try again.",
+      },
+      {
+        code: "NETWORK_ERROR",
+        serverMessage: "Failed to fetch",
+        isNetworkError: true,
+        expected:
+          "The download did not finish. The file may be incomplete, so try again.",
+      },
+      {
+        code: "TIMEOUT",
+        serverMessage: "Timed out at 90s",
+        isNetworkError: false,
+        isTimeout: true,
+        expected:
+          "The download did not finish. The file may be incomplete, so try again.",
+      },
+      {
+        code: "TRANSFER_FAILED",
+        serverMessage: "Stream destroyed at byte 1234",
+        isNetworkError: false,
+        expected:
+          "The download did not finish. The file may be incomplete, so try again.",
+      },
+      {
+        code: "MANAGER_ONLY",
+        serverMessage: "Role changed",
+        isNetworkError: false,
+        expected: messages.errors.MANAGER_ONLY,
+      },
+      {
+        code: "UNAUTHENTICATED",
+        serverMessage: "Expired",
+        isNetworkError: false,
+        expected: messages.errors.UNAUTHENTICATED,
+      },
+      {
+        code: "UNKNOWN_ERROR",
+        serverMessage: "500 Internal error branch 3",
+        isNetworkError: false,
+        expected: messages.errors.UNKNOWN_ERROR,
+      },
+    ]) {
+      const mapped = mapCsvExportApiErrorToMessage(exportErr);
+      expect(mapped).toBe(exportErr.expected);
+      expect(mapped).not.toMatch(/\d/);
+      expect(mapped).not.toContain("bills_");
+      expect(mapped).not.toContain("payouts_");
+    }
+
+    // Generic TIMEOUT message remains unchanged
     expect(
       mapApiErrorToMessage({
-        code: "EXPORT_TIMEOUT",
+        code: "TIMEOUT",
         serverMessage: "ignored",
         isNetworkError: false,
+        isTimeout: true,
       }),
-    ).toBe(messages.errors.EXPORT_TIMEOUT);
+    ).toBe(
+      "The request timed out. Please check whether the bill was saved before trying again.",
+    );
+
+    // Grep-style check across production client source: never use maxRows or Retry-After for display text
+    const clientSrcRoot = path.resolve(__dirname, "..");
+    const stack = [clientSrcRoot];
+    while (stack.length > 0) {
+      const dir = stack.pop()!;
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const fullPath = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          if (entry.name !== "test") {
+            stack.push(fullPath);
+          }
+          continue;
+        }
+        if (
+          !(entry.name.endsWith(".ts") || entry.name.endsWith(".tsx")) ||
+          entry.name.includes(".test.")
+        ) {
+          continue;
+        }
+        const source = fs.readFileSync(fullPath, "utf8");
+        const codeWithoutComments = source
+          .replace(/\/\*[\s\S]*?\*\//g, "")
+          .replace(/\/\/.*$/gm, "");
+        expect(codeWithoutComments).not.toContain("maxRows");
+        expect(codeWithoutComments).not.toContain("Retry-After");
+        if (fullPath.includes(`${path.sep}reports`)) {
+          expect(codeWithoutComments).not.toContain("retryAfterSeconds");
+        }
+      }
+    }
+    const messagesSource = fs.readFileSync(
+      path.resolve(__dirname, "./messages.ts"),
+      "utf8",
+    );
+    const exportSectionStart = messagesSource.indexOf('case "EXPORT_TOO_LARGE"');
+    const exportSectionEnd = messagesSource.indexOf('case "NOT_FOUND"');
+    expect(exportSectionStart).toBeGreaterThan(-1);
+    expect(exportSectionEnd).toBeGreaterThan(exportSectionStart);
+    expect(
+      messagesSource.slice(exportSectionStart, exportSectionEnd),
+    ).not.toContain("retryAfterSeconds");
   });
 
   it("matches shared/csv-labels-fixture.json for patient sources, payment methods, payout methods, and statuses", () => {

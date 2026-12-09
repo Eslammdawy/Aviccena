@@ -1,4 +1,4 @@
-import type { RefObject } from "react";
+import type { ReactNode, RefObject } from "react";
 import type { RevenueReportPeriod } from "../../api/types";
 import { messages } from "../../i18n/messages";
 import {
@@ -8,40 +8,55 @@ import {
 } from "../../utils/revenueReport";
 
 export interface ReportHeaderCardProps {
+  headingId: string;
+  neutralTitle: string;
   titlePrefix: string;
-  period: RevenueReportPeriod;
-  loadedScopeName: string;
-  loadedPreset: ReportPreset;
+  period: RevenueReportPeriod | null;
+  loadedScopeName: string | null;
+  loadedPreset: ReportPreset | null;
   todayCairo: string;
+  isInitialLoading: boolean;
   isOutOfDate: boolean;
   isReloading: boolean;
   headingRef: RefObject<HTMLHeadingElement | null>;
+  initialLoadingLabel: string;
   outOfDateBadgeLabel: string;
   outOfDateDescription: string;
   updatingLabel: string;
   outOfDateDescId?: string;
+  actions?: ReactNode;
 }
 
 export function ReportHeaderCard({
+  headingId,
+  neutralTitle,
   titlePrefix,
   period,
   loadedScopeName,
   loadedPreset,
   todayCairo,
+  isInitialLoading,
   isOutOfDate,
   isReloading,
   headingRef,
+  initialLoadingLabel,
   outOfDateBadgeLabel,
   outOfDateDescription,
   updatingLabel,
   outOfDateDescId = "report-out-of-date-desc",
+  actions,
 }: ReportHeaderCardProps) {
-  const headingDatePart =
-    period.fromDate === period.toDate
+  const isLoaded =
+    period !== null && loadedScopeName !== null && loadedPreset !== null;
+
+  const headingDatePart = isLoaded
+    ? period.fromDate === period.toDate
       ? formatReportDate(period.fromDate)
-      : `${formatReportDate(period.fromDate)} to ${formatReportDate(period.toDate)}`;
+      : `${formatReportDate(period.fromDate)} to ${formatReportDate(period.toDate)}`
+    : "";
 
   const showMonthToDateSuffix =
+    isLoaded &&
     loadedPreset === "this_month" &&
     isCurrentMonthToDate(period.fromDate, period.toDate, todayCairo);
 
@@ -49,22 +64,39 @@ export function ReportHeaderCard({
     <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-5 py-4 shadow-xs text-start">
       <div className="flex flex-wrap items-center gap-3">
         <h1
+          id={headingId}
           ref={headingRef}
           tabIndex={-1}
           className="text-lg font-semibold text-slate-900 focus:outline-none"
         >
-          {`${titlePrefix}, `}
-          {period.scope === "all" ? (
-            messages.reports.revenue.allBranchesOption
+          {isLoaded ? (
+            <>
+              {`${titlePrefix}, `}
+              {period.scope === "all" ? (
+                messages.reports.revenue.allBranchesOption
+              ) : (
+                <bdi dir="auto">{loadedScopeName}</bdi>
+              )}
+              {", "}
+              <span dir="ltr">{headingDatePart}</span>
+              {showMonthToDateSuffix ? " (month to date)" : null}
+            </>
           ) : (
-            <bdi dir="auto">{loadedScopeName}</bdi>
+            neutralTitle
           )}
-          {", "}
-          <span dir="ltr">{headingDatePart}</span>
-          {showMonthToDateSuffix ? " (month to date)" : null}
         </h1>
 
-        {isOutOfDate ? (
+        {!isLoaded && isInitialLoading ? (
+          <span
+            role="status"
+            aria-live="polite"
+            className="rounded-full border border-slate-300 bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-700"
+          >
+            {initialLoadingLabel}
+          </span>
+        ) : null}
+
+        {isLoaded && isOutOfDate ? (
           <span
             data-testid="report-out-of-date-badge"
             aria-describedby={outOfDateDescId}
@@ -88,17 +120,19 @@ export function ReportHeaderCard({
             </span>
           </span>
         ) : null}
+
+        {isLoaded && isReloading ? (
+          <span
+            role="status"
+            aria-live="polite"
+            className="rounded-full border border-slate-300 bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-700"
+          >
+            {updatingLabel}
+          </span>
+        ) : null}
       </div>
 
-      {isReloading ? (
-        <span
-          role="status"
-          aria-live="polite"
-          className="rounded-full border border-slate-300 bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-700"
-        >
-          {updatingLabel}
-        </span>
-      ) : null}
+      {actions ? <div className="flex flex-wrap items-center gap-3">{actions}</div> : null}
     </div>
   );
 }
