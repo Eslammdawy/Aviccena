@@ -579,17 +579,25 @@ function yieldToEventLoop(): Promise<void> {
   });
 }
 
+type CsvStreamOutcome =
+  | "completed"
+  | "client_disconnected"
+  | "deadline"
+  | "stream_error";
+
 async function writeChunkWithBackpressure(
   res: Response,
   chunk: string,
   shouldAbort: () => boolean,
   registerWaiter: (wakeup: () => void) => () => void,
+  onWritten?: () => void,
 ): Promise<boolean> {
   if (shouldAbort() || res.destroyed) {
     return false;
   }
 
   const canContinue = res.write(chunk, "utf8");
+  onWritten?.();
   if (canContinue) {
     return !shouldAbort() && !res.destroyed;
   }
@@ -715,10 +723,10 @@ export function createReportsRouter(deps: ReportsRouterDeps): Router {
     let snapshotDb: Database.Database | null = null;
     let rowIterator: IterableIterator<unknown> | null = null;
     let headersSent = false;
-    let clientDisconnected = false;
-    let abortedByServer = false;
-    let streamError: Error | null = null;
-    let timedOut = false;
+    let disposed = false;
+    // Single first-cause-wins stream outcome: once set, subsequent events never overwrite it.
+    let streamOutcome: CsvStreamOutcome | null = null;
+    let abortRecorded = false;
     let rowsSent = 0;
     let deadlineTimer: NodeJS.Timeout | null = null;
     const waiters = new Set<() => void>();
@@ -736,24 +744,50 @@ export function createReportsRouter(deps: ReportsRouterDeps): Router {
       };
     };
 
+    const setOutcome = (nextOutcome: CsvStreamOutcome): boolean => {
+      if (streamOutcome !== null) {
+        return false;
+      }
+      streamOutcome = nextOutcome;
+      wakeWaiters();
+      return true;
+    };
+
+    const checkDeadline = (): boolean => {
+      if (streamOutcome === null && hasExpired()) {
+        setOutcome("deadline");
+      }
+      return streamOutcome === "deadline";
+    };
+
+    // Node's Writable/ServerResponse may emit 'error' before 'close', or (for
+    // ServerResponse.destroy(err)) set res.errored and emit 'close' directly.
+    // Because streamOutcome is first-cause-wins, 'error' or res.errored locks
+    // "stream_error" and prevents onResClose from marking "client_disconnected".
+    const onResError = () => {
+      if (!disposed) {
+        setOutcome("stream_error");
+      }
+    };
+
     const onResClose = () => {
-      if (!res.writableEnded && !abortedByServer) {
-        clientDisconnected = true;
-        wakeWaiters();
+      if (!disposed && !res.writableEnded && streamOutcome === null) {
+        if (res.errored) {
+          setOutcome("stream_error");
+        } else {
+          setOutcome("client_disconnected");
+        }
       }
     };
 
-    const onResError = (err: Error) => {
-      if (!abortedByServer) {
-        streamError = err;
-        wakeWaiters();
-      }
-    };
-
-    res.on("close", onResClose);
     res.on("error", onResError);
+    res.on("close", onResClose);
 
     const recordExportAborted = () => {
+      if (abortRecorded) {
+        return;
+      }
+      abortRecorded = true;
       try {
         const abortNow = now();
         runImmediateTransaction(deps.db, () => {
@@ -782,10 +816,39 @@ export function createReportsRouter(deps: ReportsRouterDeps): Router {
             { now: () => abortNow },
           );
         });
-      } catch (auditErr) {
+      } catch {
         logWarn(
-          `[${formatCairoIsoTimestamp(now())}] WARN Failed to write report.export_aborted audit entry: report=${report} error=${auditErr instanceof Error ? auditErr.name : "UnknownError"}`,
+          `[${formatCairoIsoTimestamp(now())}] WARN Failed to write report.export_aborted audit entry: report=${report}`,
         );
+      }
+    };
+
+    const finalizeStreamOutcome = () => {
+      if (streamOutcome === "stream_error" || streamOutcome === "deadline") {
+        const elapsedSeconds = Math.max(
+          0,
+          Math.floor((now().getTime() - startMs) / 1000),
+        );
+        if (streamOutcome === "deadline") {
+          logWarn(
+            `[${formatCairoIsoTimestamp(now())}] WARN CSV export timed out: report=${report} elapsedSeconds=${elapsedSeconds}`,
+          );
+        } else {
+          logWarn(
+            `[${formatCairoIsoTimestamp(now())}] WARN CSV export stream error: report=${report} elapsedSeconds=${elapsedSeconds}`,
+          );
+        }
+        recordExportAborted();
+        destroyExportResponse(res);
+        return;
+      }
+
+      if (streamOutcome === "client_disconnected") {
+        return;
+      }
+
+      if (streamOutcome === "completed" && !res.destroyed && !res.writableEnded) {
+        res.end();
       }
     };
 
@@ -900,8 +963,9 @@ export function createReportsRouter(deps: ReportsRouterDeps): Router {
       const remainingBeforeSendMs = Math.max(1, deadlineMs - now().getTime());
 
       deadlineTimer = setTimeout(() => {
-        timedOut = true;
-        wakeWaiters();
+        if (setOutcome("deadline")) {
+          destroyExportResponse(res);
+        }
       }, remainingBeforeSendMs);
       deadlineTimer.unref();
 
@@ -916,11 +980,7 @@ export function createReportsRouter(deps: ReportsRouterDeps): Router {
       res.setHeader("Cache-Control", "no-store");
       headersSent = true;
 
-      const shouldAbort = () =>
-        clientDisconnected ||
-        streamError !== null ||
-        timedOut ||
-        hasExpired();
+      const shouldAbort = () => checkDeadline() || streamOutcome !== null;
 
       const headerWritten = await writeChunkWithBackpressure(
         res,
@@ -930,25 +990,11 @@ export function createReportsRouter(deps: ReportsRouterDeps): Router {
       );
 
       if (!headerWritten) {
-        if (timedOut || hasExpired()) {
-          abortedByServer = true;
-          const elapsedSeconds = Math.max(
-            0,
-            Math.floor((now().getTime() - startMs) / 1000),
-          );
-          logWarn(
-            `[${formatCairoIsoTimestamp(now())}] WARN CSV export timed out: report=${report} elapsedSeconds=${elapsedSeconds}`,
-          );
-          recordExportAborted();
-          destroyExportResponse(res);
-        } else if (streamError !== null) {
-          abortedByServer = true;
-          logWarn(
-            `[${formatCairoIsoTimestamp(now())}] WARN CSV export stream aborted: report=${report}`,
-          );
-          recordExportAborted();
-          destroyExportResponse(res);
+        checkDeadline();
+        if (streamOutcome === null) {
+          setOutcome("stream_error");
         }
+        finalizeStreamOutcome();
         return;
       }
 
@@ -978,31 +1024,9 @@ export function createReportsRouter(deps: ReportsRouterDeps): Router {
           });
         }
 
-        if (clientDisconnected) {
-          return;
-        }
-
-        if (timedOut || hasExpired()) {
-          abortedByServer = true;
-          const elapsedSeconds = Math.max(
-            0,
-            Math.floor((now().getTime() - startMs) / 1000),
-          );
-          logWarn(
-            `[${formatCairoIsoTimestamp(now())}] WARN CSV export timed out: report=${report} elapsedSeconds=${elapsedSeconds}`,
-          );
-          recordExportAborted();
-          destroyExportResponse(res);
-          return;
-        }
-
-        if (streamError !== null) {
-          abortedByServer = true;
-          logWarn(
-            `[${formatCairoIsoTimestamp(now())}] WARN CSV export stream aborted: report=${report}`,
-          );
-          recordExportAborted();
-          destroyExportResponse(res);
+        checkDeadline();
+        if (streamOutcome !== null) {
+          finalizeStreamOutcome();
           return;
         }
 
@@ -1032,32 +1056,20 @@ export function createReportsRouter(deps: ReportsRouterDeps): Router {
             chunkParts.join(""),
             shouldAbort,
             registerWaiter,
+            () => {
+              rowsSent += batchCount;
+            },
           );
 
           if (!wroteOk) {
-            if (clientDisconnected) {
-              return;
+            checkDeadline();
+            if (streamOutcome === null) {
+              setOutcome("stream_error");
             }
-            abortedByServer = true;
-            if (timedOut || hasExpired()) {
-              const elapsedSeconds = Math.max(
-                0,
-                Math.floor((now().getTime() - startMs) / 1000),
-              );
-              logWarn(
-                `[${formatCairoIsoTimestamp(now())}] WARN CSV export timed out: report=${report} elapsedSeconds=${elapsedSeconds}`,
-              );
-            } else {
-              logWarn(
-                `[${formatCairoIsoTimestamp(now())}] WARN CSV export stream aborted: report=${report}`,
-              );
-            }
-            recordExportAborted();
-            destroyExportResponse(res);
+            finalizeStreamOutcome();
             return;
           }
 
-          rowsSent += batchCount;
           chunkIndex += 1;
         }
 
@@ -1066,29 +1078,22 @@ export function createReportsRouter(deps: ReportsRouterDeps): Router {
         }
       }
 
-      if (!clientDisconnected && !res.destroyed && !res.writableEnded) {
-        res.end();
-      }
+      setOutcome("completed");
+      finalizeStreamOutcome();
     } catch (err) {
       if (!headersSent && !res.headersSent) {
         next(err);
         return;
       }
-      if (!clientDisconnected) {
-        abortedByServer = true;
-        logWarn(
-          `[${formatCairoIsoTimestamp(now())}] WARN CSV export failed mid-stream: report=${report}`,
-        );
-        recordExportAborted();
-        destroyExportResponse(res);
-      }
+      setOutcome("stream_error");
+      finalizeStreamOutcome();
     } finally {
+      disposed = true;
       if (deadlineTimer !== null) {
         clearTimeout(deadlineTimer);
         deadlineTimer = null;
       }
       res.off("close", onResClose);
-      res.off("error", onResError);
       waiters.clear();
 
       if (rowIterator) {

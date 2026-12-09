@@ -1074,6 +1074,28 @@ describe("Step 5.5a manager CSV export endpoints", () => {
     expect(rows[550]![0]).toBe("BR1-PAY-2026-0550");
     expect(rows[550]![7]).toBe("Active");
     expect(rows[550]![8]).toBe("");
+
+    const payoutAuditRows = db
+      .prepare(
+        "SELECT user_id, action, entity, entity_id, details FROM audit_log WHERE action = 'report.exported' ORDER BY id ASC",
+      )
+      .all() as Array<{
+      user_id: number;
+      action: string;
+      entity: string;
+      entity_id: string | null;
+      details: string;
+    }>;
+    expect(payoutAuditRows).toHaveLength(1);
+    expect(payoutAuditRows[0]!.user_id).toBe(seeded.managerId);
+    expect(payoutAuditRows[0]!.entity).toBe("report");
+    expect(payoutAuditRows[0]!.entity_id).toBeNull();
+    expect(JSON.parse(payoutAuditRows[0]!.details)).toEqual({
+      report: "payouts",
+      scope: "all",
+      branchId: null,
+      rowCount: rows.length - 1,
+    });
     expect(tracker.getOpenCount()).toBe(0);
   });
 
@@ -1676,5 +1698,605 @@ describe("Step 5.5a manager CSV export endpoints", () => {
         expect(details).not.toMatch(/\bSCAN\s+(transactions|t|doctor_payouts|p)\b/);
       }
     }
+  });
+
+  it("commits report.exported with entity_id NULL and exact details keys before the very first res.write byte for both bills.csv and payouts.csv", async () => {
+    const currentNowMs = Date.parse("2026-12-09T10:00:00Z");
+    const { db, seeded } = setupTestDb(currentNowMs);
+    const tracker = createTrackedSnapshotFactory(db);
+
+    db.prepare(
+      `INSERT INTO transactions (
+        reference, idempotency_key, branch_id, reservation_id, doctor_id, business_date,
+        amount, patient_source, clinic_rate_bp, platform_rate_bp, doctor_rate_bp,
+        clinic_amount, platform_amount, doctor_amount, payment_method, created_by, created_at
+      ) VALUES ('BR1-INV-2026-0001', '45454545-4545-4454-8454-454545454541', ?, NULL, ?, '2026-12-01', 100, 'clinic', 3000, 0, 7000, 30, 0, 70, 'cash', ?, '2026-12-01T10:00:00+02:00')`,
+    ).run(seeded.branch1Id, seeded.doc1AId, seeded.recId);
+
+    db.prepare(
+      `INSERT INTO doctor_payouts (
+        reference, idempotency_key, branch_id, doctor_id, for_date, amount, method, created_by, created_at
+      ) VALUES ('BR1-PAY-2026-0001', '45454545-4545-4454-8454-454545454542', ?, ?, '2026-12-01', 70, 'cash', ?, '2026-12-01T11:00:00+02:00')`,
+    ).run(seeded.branch1Id, seeded.doc1AId, seeded.recId);
+
+    const seenBeforeFirstByte: Array<{
+      report: string;
+      rows: Array<{ entity_id: string | null; details: string; user_id: number }>;
+    }> = [];
+
+    const { createReportsRouter } = await import("./reports.js");
+    const express = (await import("express")).default;
+    const standalone = express();
+    standalone.use((req, res, next) => {
+      req.auth = {
+        user: {
+          id: seeded.managerId,
+          username: "mgr_csv_secret",
+          fullName: "Manager Secret FullName",
+          role: "manager",
+          defaultBranchId: null,
+          mustChangePassword: false,
+        },
+        session: {
+          id: 1,
+          userId: seeded.managerId,
+          createdAt: "2026-12-09T10:00:00+02:00",
+          lastActivityAt: "2026-12-09T10:00:00+02:00",
+          idleExpiresAt: "2026-12-09T10:30:00+02:00",
+          absoluteExpiresAt: "2026-12-09T22:00:00+02:00",
+        },
+        allowedBranches: [],
+        allowedBranchIds: new Set([seeded.branch1Id, seeded.branch2Id, seeded.branch3Id]),
+      };
+
+      let writeCount = 0;
+      const origWrite = res.write.bind(res);
+      res.write = ((chunk: unknown, ...rest: unknown[]) => {
+        writeCount += 1;
+        if (writeCount === 1) {
+          const rows = db
+            .prepare(
+              "SELECT user_id, entity_id, details FROM audit_log WHERE action = 'report.exported' ORDER BY id ASC",
+            )
+            .all() as Array<{
+            user_id: number;
+            entity_id: string | null;
+            details: string;
+          }>;
+          seenBeforeFirstByte.push({
+            report: req.path.includes("payouts") ? "payouts" : "bills",
+            rows,
+          });
+        }
+        return origWrite(chunk as string, ...(rest as [BufferEncoding]));
+      }) as typeof res.write;
+      next();
+    });
+    standalone.use(
+      "/api/reports",
+      createReportsRouter({
+        db,
+        now: () => new Date(currentNowMs),
+        snapshotReaderFactory: tracker.factory,
+      }),
+    );
+
+    const srv = await startTestServer(standalone);
+    servers.push(srv);
+
+    const billsRes = await fetch(
+      `${srv.baseUrl}/api/reports/bills.csv?scope=all&fromDate=2026-12-01&toDate=2026-12-09`,
+    );
+    expect(billsRes.status).toBe(200);
+    expect(parseStrictCrlfCsv(await readResponseUtf8WithBom(billsRes))).toHaveLength(2);
+
+    const payoutsRes = await fetch(
+      `${srv.baseUrl}/api/reports/payouts.csv?branchId=${seeded.branch1Id}&fromDate=2026-12-01&toDate=2026-12-09`,
+    );
+    expect(payoutsRes.status).toBe(200);
+    expect(parseStrictCrlfCsv(await readResponseUtf8WithBom(payoutsRes))).toHaveLength(2);
+
+    expect(seenBeforeFirstByte).toHaveLength(2);
+    expect(seenBeforeFirstByte[0]!.report).toBe("bills");
+    expect(seenBeforeFirstByte[0]!.rows).toHaveLength(1);
+    expect(seenBeforeFirstByte[0]!.rows[0]!.user_id).toBe(seeded.managerId);
+    expect(seenBeforeFirstByte[0]!.rows[0]!.entity_id).toBeNull();
+    expect(JSON.parse(seenBeforeFirstByte[0]!.rows[0]!.details)).toEqual({
+      report: "bills",
+      scope: "all",
+      branchId: null,
+      rowCount: 1,
+    });
+
+    expect(seenBeforeFirstByte[1]!.report).toBe("payouts");
+    expect(seenBeforeFirstByte[1]!.rows).toHaveLength(2);
+    expect(seenBeforeFirstByte[1]!.rows[1]!.user_id).toBe(seeded.managerId);
+    expect(seenBeforeFirstByte[1]!.rows[1]!.entity_id).toBeNull();
+    expect(JSON.parse(seenBeforeFirstByte[1]!.rows[1]!.details)).toEqual({
+      report: "payouts",
+      scope: "branch",
+      branchId: seeded.branch1Id,
+      rowCount: 1,
+    });
+    expect(tracker.getOpenCount()).toBe(0);
+  });
+
+  it("handles mid-stream stream error by writing one report.export_aborted entry, logging one safe warning, closing snapshot, and releasing slot", async () => {
+    const currentNowMs = Date.parse("2026-12-09T10:00:00Z");
+    const { db, seeded } = setupTestDb(currentNowMs);
+    const tracker = createTrackedSnapshotFactory(db);
+    const warnLogs: string[] = [];
+
+    const insertTx = db.prepare(
+      `INSERT INTO transactions (
+        reference, idempotency_key, branch_id, reservation_id, doctor_id, business_date,
+        amount, patient_source, clinic_rate_bp, platform_rate_bp, doctor_rate_bp,
+        clinic_amount, platform_amount, doctor_amount, payment_method, created_by, created_at
+      ) VALUES (?, ?, ?, NULL, ?, '2026-12-01', 100, 'clinic', 3000, 0, 7000, 30, 0, 70, 'cash', ?, '2026-12-01T10:00:00+02:00')`,
+    );
+    db.transaction(() => {
+      for (let i = 1; i <= 15; i += 1) {
+        const padded = String(i).padStart(4, "0");
+        insertTx.run(
+          `BR1-INV-2026-${padded}`,
+          `56565656-5656-4565-8565-56565656${padded}`,
+          seeded.branch1Id,
+          seeded.doc1AId,
+          seeded.recId,
+        );
+      }
+    })();
+
+    let activeRes: import("express").Response | null = null;
+    let triggerStreamError = true;
+
+    const { createReportsRouter } = await import("./reports.js");
+    const express = (await import("express")).default;
+    const standalone = express();
+    standalone.use((req, res, next) => {
+      activeRes = res;
+      req.auth = {
+        user: {
+          id: seeded.managerId,
+          username: "mgr_csv_secret",
+          fullName: "Manager Secret FullName",
+          role: "manager",
+          defaultBranchId: null,
+          mustChangePassword: false,
+        },
+        session: {
+          id: 1,
+          userId: seeded.managerId,
+          createdAt: "2026-12-09T10:00:00+02:00",
+          lastActivityAt: "2026-12-09T10:00:00+02:00",
+          idleExpiresAt: "2026-12-09T10:30:00+02:00",
+          absoluteExpiresAt: "2026-12-09T22:00:00+02:00",
+        },
+        allowedBranches: [],
+        allowedBranchIds: new Set([seeded.branch1Id, seeded.branch2Id, seeded.branch3Id]),
+      };
+      next();
+    });
+    standalone.use(
+      "/api/reports",
+      createReportsRouter({
+        db,
+        now: () => new Date(currentNowMs),
+        logWarn: (line) => warnLogs.push(line),
+        snapshotReaderFactory: tracker.factory,
+        exportChunkSize: 5,
+        onBeforeExportChunk: ({ chunkIndex }) => {
+          if (triggerStreamError && chunkIndex === 1) {
+            triggerStreamError = false;
+            activeRes?.destroy(new Error("Simulated stream failure"));
+          }
+        },
+      }),
+    );
+
+    const srv = await startTestServer(standalone);
+    servers.push(srv);
+
+    const outcome = await new Promise<"aborted" | "clean_end">((resolve) => {
+      const req = http.request(
+        {
+          hostname: "127.0.0.1",
+          port: srv.port,
+          path: "/api/reports/bills.csv?scope=all&fromDate=2026-12-01&toDate=2026-12-09",
+          method: "GET",
+        },
+        (res) => {
+          res.on("data", () => {});
+          res.on("end", () => resolve(res.complete ? "clean_end" : "aborted"));
+          res.on("close", () => {
+            if (!res.complete) resolve("aborted");
+          });
+          res.on("error", () => resolve("aborted"));
+        },
+      );
+      req.on("error", () => resolve("aborted"));
+      req.end();
+    });
+
+    expect(outcome).toBe("aborted");
+
+    await new Promise<void>((resolve) => {
+      const poll = () => {
+        if (tracker.getOpenCount() === 0) resolve();
+        else setTimeout(poll, 10);
+      };
+      poll();
+    });
+
+    expect(tracker.getOpenCount()).toBe(0);
+    expect(warnLogs).toHaveLength(1);
+    expect(warnLogs[0]).toContain("report=bills");
+    expect(warnLogs[0]).toContain("elapsedSeconds=");
+    expect(warnLogs[0]).not.toContain("Simulated stream failure");
+    expect(warnLogs[0]).not.toContain("Dr. Nadia");
+    expect(warnLogs[0]).not.toContain("BR1-INV");
+
+    const abortedRows = db
+      .prepare(
+        "SELECT user_id, entity, entity_id, details FROM audit_log WHERE action = 'report.export_aborted'",
+      )
+      .all() as Array<{
+      user_id: number;
+      entity: string;
+      entity_id: string | null;
+      details: string;
+    }>;
+    expect(abortedRows).toHaveLength(1);
+    expect(abortedRows[0]!.user_id).toBe(seeded.managerId);
+    expect(abortedRows[0]!.entity).toBe("report");
+    expect(abortedRows[0]!.entity_id).toBeNull();
+    expect(JSON.parse(abortedRows[0]!.details)).toEqual({
+      report: "bills",
+      scope: "all",
+      branchId: null,
+      rowsSent: 5,
+    });
+
+    // Follow-up export succeeds (slot released)
+    const afterRes = await fetch(
+      `${srv.baseUrl}/api/reports/bills.csv?scope=all&fromDate=2026-12-01&toDate=2026-12-09`,
+    );
+    expect(afterRes.status).toBe(200);
+    expect(parseStrictCrlfCsv(await readResponseUtf8WithBom(afterRes))).toHaveLength(16);
+    expect(tracker.getOpenCount()).toBe(0);
+  });
+
+  it("resolves races with first-cause-wins between deadline and stream error in both orders, and writes no audit entry on clean client disconnect", async () => {
+    let currentNowMs = Date.parse("2026-12-09T10:00:00Z");
+    const { db, seeded } = setupTestDb(currentNowMs);
+    const tracker = createTrackedSnapshotFactory(db);
+    const warnLogs: string[] = [];
+
+    const insertTx = db.prepare(
+      `INSERT INTO transactions (
+        reference, idempotency_key, branch_id, reservation_id, doctor_id, business_date,
+        amount, patient_source, clinic_rate_bp, platform_rate_bp, doctor_rate_bp,
+        clinic_amount, platform_amount, doctor_amount, payment_method, created_by, created_at
+      ) VALUES (?, ?, ?, NULL, ?, '2026-12-01', 100, 'clinic', 3000, 0, 7000, 30, 0, 70, 'cash', ?, '2026-12-01T10:00:00+02:00')`,
+    );
+    db.transaction(() => {
+      for (let i = 1; i <= 20; i += 1) {
+        const padded = String(i).padStart(4, "0");
+        insertTx.run(
+          `BR1-INV-2026-${padded}`,
+          `67676767-6767-4676-8676-67676767${padded}`,
+          seeded.branch1Id,
+          seeded.doc1AId,
+          seeded.recId,
+        );
+      }
+    })();
+
+    type RaceMode = "deadline_then_error" | "error_then_deadline" | "clean_disconnect" | "none";
+    let mode: RaceMode = "deadline_then_error";
+    let activeRes: import("express").Response | null = null;
+    let disconnectChunk1Reached!: () => void;
+    let releaseDisconnectChunk1!: () => void;
+    let disconnectChunk1Promise = new Promise<void>((resolve) => {
+      disconnectChunk1Reached = resolve;
+    });
+
+    const { createReportsRouter } = await import("./reports.js");
+    const express = (await import("express")).default;
+    const standalone = express();
+    standalone.use((req, res, next) => {
+      activeRes = res;
+      const origDestroy = res.destroy.bind(res);
+      res.destroy = ((err?: Error) => {
+        // When deadline triggers destroy(), emit a late 'error' event right after
+        if (mode === "deadline_then_error" && !err) {
+          res.emit("error", new Error("Late error after deadline"));
+        }
+        return origDestroy(err);
+      }) as typeof res.destroy;
+
+      req.auth = {
+        user: {
+          id: seeded.managerId,
+          username: "mgr_csv_secret",
+          fullName: "Manager Secret FullName",
+          role: "manager",
+          defaultBranchId: null,
+          mustChangePassword: false,
+        },
+        session: {
+          id: 1,
+          userId: seeded.managerId,
+          createdAt: "2026-12-09T10:00:00+02:00",
+          lastActivityAt: "2026-12-09T10:00:00+02:00",
+          idleExpiresAt: "2026-12-09T10:30:00+02:00",
+          absoluteExpiresAt: "2026-12-09T22:00:00+02:00",
+        },
+        allowedBranches: [],
+        allowedBranchIds: new Set([seeded.branch1Id, seeded.branch2Id, seeded.branch3Id]),
+      };
+      next();
+    });
+    standalone.use(
+      "/api/reports",
+      createReportsRouter({
+        db,
+        now: () => new Date(currentNowMs),
+        logWarn: (line) => warnLogs.push(line),
+        snapshotReaderFactory: tracker.factory,
+        exportChunkSize: 5,
+        onBeforeExportChunk: async ({ chunkIndex }) => {
+          if (chunkIndex !== 1) return;
+          if (mode === "deadline_then_error") {
+            currentNowMs += 61_000;
+          } else if (mode === "error_then_deadline") {
+            const closeEmitted = new Promise<void>((resolve) => {
+              activeRes?.once("close", () => resolve());
+            });
+            activeRes?.destroy(new Error("Early stream error"));
+            await closeEmitted;
+            currentNowMs += 61_000;
+          } else if (mode === "clean_disconnect") {
+            disconnectChunk1Reached();
+            await new Promise<void>((resolve) => {
+              releaseDisconnectChunk1 = resolve;
+            });
+          }
+        },
+      }),
+    );
+
+    const srv = await startTestServer(standalone);
+    servers.push(srv);
+
+    const runAbortedRequest = () =>
+      new Promise<void>((resolve) => {
+        const req = http.request(
+          {
+            hostname: "127.0.0.1",
+            port: srv.port,
+            path: "/api/reports/bills.csv?scope=all&fromDate=2026-12-01&toDate=2026-12-09",
+            method: "GET",
+          },
+          (res) => {
+            res.on("data", () => {});
+            res.on("end", () => resolve());
+            res.on("close", () => resolve());
+            res.on("error", () => resolve());
+          },
+        );
+        req.on("error", () => resolve());
+        req.end();
+      });
+
+    // Case A: deadline fires first, late error follows -> exactly 1 "timed out" abort
+    mode = "deadline_then_error";
+    await runAbortedRequest();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(warnLogs).toHaveLength(1);
+    expect(warnLogs[0]).toContain("timed out");
+    expect(tracker.getOpenCount()).toBe(0);
+    expect(
+      (
+        db
+          .prepare("SELECT COUNT(*) AS count FROM audit_log WHERE action = 'report.export_aborted'")
+          .get() as { count: number }
+      ).count,
+    ).toBe(1);
+
+    // Case B: error fires first, deadline advances after -> exactly 1 "stream error" abort
+    mode = "error_then_deadline";
+    await runAbortedRequest();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(warnLogs).toHaveLength(2);
+    expect(warnLogs[1]).toContain("stream error");
+    expect(tracker.getOpenCount()).toBe(0);
+    expect(
+      (
+        db
+          .prepare("SELECT COUNT(*) AS count FROM audit_log WHERE action = 'report.export_aborted'")
+          .get() as { count: number }
+      ).count,
+    ).toBe(2);
+
+    // Case C: clean client disconnect with no error -> 0 new abort entries, 0 new warnings
+    mode = "clean_disconnect";
+    disconnectChunk1Promise = new Promise<void>((resolve) => {
+      disconnectChunk1Reached = resolve;
+    });
+    await new Promise<void>((resolve) => {
+      const req = http.request(
+        {
+          hostname: "127.0.0.1",
+          port: srv.port,
+          path: "/api/reports/bills.csv?scope=all&fromDate=2026-12-01&toDate=2026-12-09",
+          method: "GET",
+        },
+        (res) => {
+          res.once("data", async () => {
+            await disconnectChunk1Promise;
+            req.destroy();
+            await new Promise((r) => setTimeout(r, 30));
+            releaseDisconnectChunk1();
+            resolve();
+          });
+        },
+      );
+      req.on("error", () => resolve());
+      req.end();
+    });
+    await new Promise<void>((resolve) => {
+      const poll = () => {
+        if (tracker.getOpenCount() === 0) resolve();
+        else setTimeout(poll, 10);
+      };
+      poll();
+    });
+    expect(warnLogs).toHaveLength(2);
+    expect(
+      (
+        db
+          .prepare("SELECT COUNT(*) AS count FROM audit_log WHERE action = 'report.export_aborted'")
+          .get() as { count: number }
+      ).count,
+    ).toBe(2);
+
+    // Follow-up export succeeds cleanly
+    mode = "none";
+    const okRes = await fetch(
+      `${srv.baseUrl}/api/reports/bills.csv?scope=all&fromDate=2026-12-01&toDate=2026-12-09`,
+    );
+    expect(okRes.status).toBe(200);
+    expect(parseStrictCrlfCsv(await readResponseUtf8WithBom(okRes))).toHaveLength(21);
+    expect(tracker.getOpenCount()).toBe(0);
+  });
+
+  it("swallows abort-audit write failures cleanly, logs a safe warning without data, and releases snapshot and slot", async () => {
+    const currentNowMs = Date.parse("2026-12-09T10:00:00Z");
+    const { db, seeded } = setupTestDb(currentNowMs);
+    const tracker = createTrackedSnapshotFactory(db);
+    const warnLogs: string[] = [];
+
+    const insertTx = db.prepare(
+      `INSERT INTO transactions (
+        reference, idempotency_key, branch_id, reservation_id, doctor_id, business_date,
+        amount, patient_source, clinic_rate_bp, platform_rate_bp, doctor_rate_bp,
+        clinic_amount, platform_amount, doctor_amount, payment_method, created_by, created_at
+      ) VALUES (?, ?, ?, NULL, ?, '2026-12-01', 100, 'clinic', 3000, 0, 7000, 30, 0, 70, 'cash', ?, '2026-12-01T10:00:00+02:00')`,
+    );
+    db.transaction(() => {
+      for (let i = 1; i <= 15; i += 1) {
+        const padded = String(i).padStart(4, "0");
+        insertTx.run(
+          `BR1-INV-2026-${padded}`,
+          `78787878-7878-4787-8787-78787878${padded}`,
+          seeded.branch1Id,
+          seeded.doc1AId,
+          seeded.recId,
+        );
+      }
+    })();
+
+    const { writeAuditLog } = await import("../db/audit.js");
+    const { createReportsRouter } = await import("./reports.js");
+    const express = (await import("express")).default;
+    const standalone = express();
+    let activeRes: import("express").Response | null = null;
+    let shouldDestroy = true;
+
+    standalone.use((req, res, next) => {
+      activeRes = res;
+      req.auth = {
+        user: {
+          id: seeded.managerId,
+          username: "mgr_csv_secret",
+          fullName: "Manager Secret FullName",
+          role: "manager",
+          defaultBranchId: null,
+          mustChangePassword: false,
+        },
+        session: {
+          id: 1,
+          userId: seeded.managerId,
+          createdAt: "2026-12-09T10:00:00+02:00",
+          lastActivityAt: "2026-12-09T10:00:00+02:00",
+          idleExpiresAt: "2026-12-09T10:30:00+02:00",
+          absoluteExpiresAt: "2026-12-09T22:00:00+02:00",
+        },
+        allowedBranches: [],
+        allowedBranchIds: new Set([seeded.branch1Id, seeded.branch2Id, seeded.branch3Id]),
+      };
+      next();
+    });
+    standalone.use(
+      "/api/reports",
+      createReportsRouter({
+        db,
+        now: () => new Date(currentNowMs),
+        logWarn: (line) => warnLogs.push(line),
+        snapshotReaderFactory: tracker.factory,
+        exportChunkSize: 5,
+        auditWriter: (txDb, entry, opts) => {
+          if (entry.action === "report.export_aborted") {
+            throw new Error("SecretDBFailureDetails");
+          }
+          return writeAuditLog(txDb, entry, opts);
+        },
+        onBeforeExportChunk: ({ chunkIndex }) => {
+          if (shouldDestroy && chunkIndex === 1) {
+            shouldDestroy = false;
+            activeRes?.destroy(new Error("Stream failure"));
+          }
+        },
+      }),
+    );
+
+    const srv = await startTestServer(standalone);
+    servers.push(srv);
+
+    await new Promise<void>((resolve) => {
+      const req = http.request(
+        {
+          hostname: "127.0.0.1",
+          port: srv.port,
+          path: "/api/reports/bills.csv?scope=all&fromDate=2026-12-01&toDate=2026-12-09",
+          method: "GET",
+        },
+        (res) => {
+          res.on("data", () => {});
+          res.on("end", () => resolve());
+          res.on("close", () => resolve());
+          res.on("error", () => resolve());
+        },
+      );
+      req.on("error", () => resolve());
+      req.end();
+    });
+
+    await new Promise<void>((resolve) => {
+      const poll = () => {
+        if (tracker.getOpenCount() === 0) resolve();
+        else setTimeout(poll, 10);
+      };
+      poll();
+    });
+
+    expect(tracker.getOpenCount()).toBe(0);
+    expect(warnLogs).toHaveLength(2);
+    expect(warnLogs[0]).toContain("report=bills");
+    expect(warnLogs[1]).toContain("Failed to write report.export_aborted audit entry");
+    for (const line of warnLogs) {
+      expect(line).not.toContain("SecretDBFailureDetails");
+      expect(line).not.toContain("Dr. Nadia");
+      expect(line).not.toContain("BR1-INV");
+    }
+
+    // Slot was released even though abort-audit threw
+    const followUpRes = await fetch(
+      `${srv.baseUrl}/api/reports/bills.csv?scope=all&fromDate=2026-12-01&toDate=2026-12-09`,
+    );
+    expect(followUpRes.status).toBe(200);
+    expect(parseStrictCrlfCsv(await readResponseUtf8WithBom(followUpRes))).toHaveLength(16);
+    expect(tracker.getOpenCount()).toBe(0);
   });
 });
