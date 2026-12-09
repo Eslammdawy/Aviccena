@@ -1853,4 +1853,368 @@ describe("Manager Doctors screen (/doctors, Step 5.6b)", () => {
       "Westbay",
     );
   });
+
+  it("displays independent owed (500 EGP) and overpaid (120 EGP) warnings in order without netting (380 EGP), covers single/zero balance cases, and keeps Deactivate enabled", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-09T10:00:00Z"));
+    const expectedToDate = getCairoTodayDate();
+    expect(expectedToDate).toBe("2026-12-09");
+    const expectedFromDate = "2025-12-09";
+
+    const user = userEvent.setup();
+    const b1 = makeBranch(1, "BR1", "Downtown");
+    const mgr = makeUser({
+      id: 2,
+      role: "manager",
+      defaultBranchId: 1,
+      branches: [b1],
+    });
+
+    const docBoth = makeDoctor({ id: 81, name: "Dr. Both Balances", active: true });
+    const docOwedOnly = makeDoctor({ id: 82, name: "Dr. Owed Only", active: true });
+    const docOverpaidOnly = makeDoctor({ id: 83, name: "Dr. Overpaid Only", active: true });
+    const docBothZero = makeDoctor({ id: 84, name: "Dr. Settled Zero", active: true });
+    let doctorList: Doctor[] = [docBoth, docOwedOnly, docOverpaidOnly, docBothZero];
+
+    const balanceRowsByDoctorId: Record<
+      number,
+      PayoutBalancesReportResponse["byDoctor"][number]
+    > = {
+      81: {
+        branchId: 1,
+        branchCode: "BR1",
+        doctorId: 81,
+        doctorName: "Dr. Both Balances",
+        doctorActive: true,
+        owedAmount: 620,
+        paidAmount: 240,
+        outstandingAmount: 500,
+        overpaidAmount: 120,
+        openDateCount: 1,
+        oldestOpenDate: expectedToDate,
+        dates: [],
+      },
+      82: {
+        branchId: 1,
+        branchCode: "BR1",
+        doctorId: 82,
+        doctorName: "Dr. Owed Only",
+        doctorActive: true,
+        owedAmount: 500,
+        paidAmount: 0,
+        outstandingAmount: 500,
+        overpaidAmount: 0,
+        openDateCount: 1,
+        oldestOpenDate: expectedToDate,
+        dates: [],
+      },
+      83: {
+        branchId: 1,
+        branchCode: "BR1",
+        doctorId: 83,
+        doctorName: "Dr. Overpaid Only",
+        doctorActive: true,
+        owedAmount: 0,
+        paidAmount: 120,
+        outstandingAmount: 0,
+        overpaidAmount: 120,
+        openDateCount: 0,
+        oldestOpenDate: null,
+        dates: [],
+      },
+      84: {
+        branchId: 1,
+        branchCode: "BR1",
+        doctorId: 84,
+        doctorName: "Dr. Settled Zero",
+        doctorActive: true,
+        owedAmount: 400,
+        paidAmount: 400,
+        outstandingAmount: 0,
+        overpaidAmount: 0,
+        openDateCount: 0,
+        oldestOpenDate: null,
+        dates: [],
+      },
+    };
+
+    const { calls } = installFetchMock(async (call) => {
+      if (call.url === "/api/auth/me") {
+        return jsonResponse(200, { user: mgr });
+      }
+      if (call.url === "/api/branches") {
+        return jsonResponse(200, { branches: [b1], defaultBranchId: 1 });
+      }
+      if (call.url === "/api/doctors?branchId=1&includeInactive=true") {
+        return jsonResponse(200, { doctors: doctorList });
+      }
+      if (call.url.startsWith("/api/reports/payout-balances")) {
+        return jsonResponse(
+          200,
+          makePayoutBalancesReport(
+            1,
+            expectedFromDate,
+            expectedToDate,
+            Object.values(balanceRowsByDoctorId),
+          ),
+        );
+      }
+      if (call.url === "/api/doctors/81" && call.method === "PATCH") {
+        doctorList = doctorList.map((d) =>
+          d.id === 81 ? { ...d, active: false } : d,
+        );
+        return jsonResponse(200, { doctor: { ...docBoth, active: false } });
+      }
+      return jsonResponse(200, { status: "ok", database: "connected" });
+    });
+
+    renderAppAt(["/doctors"]);
+
+    // 1. Outstanding-only (500, 0)
+    await user.click(
+      within(await screen.findByTestId("doctor-row-82")).getByRole("button", {
+        name: messages.doctors.actions.deactivate,
+      }),
+    );
+    const owedDlg = await screen.findByRole("dialog");
+    const owedOnlyMatches = await within(owedDlg).findAllByText(
+      (_, node) =>
+        node?.tagName.toLowerCase() === "p" &&
+        node.textContent ===
+          "This doctor is still owed 500 EGP for the last 366 days. Deactivating does not pay or cancel this balance.",
+    );
+    expect(owedOnlyMatches).toHaveLength(1);
+    expect(within(owedDlg).getByText("500 EGP")).toHaveAttribute("dir", "ltr");
+    expect(
+      within(owedDlg).queryByText(/This doctor was overpaid by/),
+    ).not.toBeInTheDocument();
+    expect(
+      within(owedDlg).queryByText(
+        messages.doctors.deactivateDialog.noUnpaidBalance,
+      ),
+    ).not.toBeInTheDocument();
+    expect(
+      within(owedDlg).getByRole("button", {
+        name: messages.doctors.deactivateDialog.confirm,
+      }),
+    ).toBeEnabled();
+    await user.click(within(owedDlg).getByText(messages.app.cancel));
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+
+    // 2. Overpaid-only (0, 120)
+    await user.click(
+      within(screen.getByTestId("doctor-row-83")).getByRole("button", {
+        name: messages.doctors.actions.deactivate,
+      }),
+    );
+    const overpaidDlg = await screen.findByRole("dialog");
+    const overpaidOnlyMatches = await within(overpaidDlg).findAllByText(
+      (_, node) =>
+        node?.tagName.toLowerCase() === "p" &&
+        node.textContent ===
+          "This doctor was overpaid by 120 EGP in the last 366 days.",
+    );
+    expect(overpaidOnlyMatches).toHaveLength(1);
+    expect(within(overpaidDlg).getByText("120 EGP")).toHaveAttribute(
+      "dir",
+      "ltr",
+    );
+    expect(
+      within(overpaidDlg).queryByText(/This doctor is still owed/),
+    ).not.toBeInTheDocument();
+    expect(
+      within(overpaidDlg).queryByText(
+        messages.doctors.deactivateDialog.noUnpaidBalance,
+      ),
+    ).not.toBeInTheDocument();
+    expect(
+      within(overpaidDlg).getByRole("button", {
+        name: messages.doctors.deactivateDialog.confirm,
+      }),
+    ).toBeEnabled();
+    await user.click(within(overpaidDlg).getByText(messages.app.cancel));
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+
+    // 3. Both-zero settled row (0, 0)
+    await user.click(
+      within(screen.getByTestId("doctor-row-84")).getByRole("button", {
+        name: messages.doctors.actions.deactivate,
+      }),
+    );
+    const zeroDlg = await screen.findByRole("dialog");
+    const zeroMatches = await within(zeroDlg).findAllByText(
+      messages.doctors.deactivateDialog.noUnpaidBalance,
+    );
+    expect(zeroMatches).toHaveLength(1);
+    expect(
+      within(zeroDlg).queryByText(/This doctor is still owed/),
+    ).not.toBeInTheDocument();
+    expect(
+      within(zeroDlg).queryByText(/This doctor was overpaid by/),
+    ).not.toBeInTheDocument();
+    expect(
+      within(zeroDlg).getByRole("button", {
+        name: messages.doctors.deactivateDialog.confirm,
+      }),
+    ).toBeEnabled();
+    await user.click(within(zeroDlg).getByText(messages.app.cancel));
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+
+    // 4. Simultaneous outstanding 500 AND overpaid 120: both warnings once, owed first then overpaid, no 380 EGP net, no "No unpaid balance", Confirm enabled & actually deactivates
+    await user.click(
+      within(screen.getByTestId("doctor-row-81")).getByRole("button", {
+        name: messages.doctors.actions.deactivate,
+      }),
+    );
+    const bothDlg = await screen.findByRole("dialog");
+
+    const owedNodes = await within(bothDlg).findAllByText(
+      (_, node) =>
+        node?.tagName.toLowerCase() === "p" &&
+        node.textContent ===
+          "This doctor is still owed 500 EGP for the last 366 days. Deactivating does not pay or cancel this balance.",
+    );
+    const overpaidNodes = within(bothDlg).getAllByText(
+      (_, node) =>
+        node?.tagName.toLowerCase() === "p" &&
+        node.textContent ===
+          "This doctor was overpaid by 120 EGP in the last 366 days.",
+    );
+    expect(owedNodes).toHaveLength(1);
+    expect(overpaidNodes).toHaveLength(1);
+
+    expect(within(bothDlg).getByText("500 EGP")).toHaveAttribute("dir", "ltr");
+    expect(within(bothDlg).getByText("120 EGP")).toHaveAttribute("dir", "ltr");
+    expect(bothDlg).not.toHaveTextContent("380 EGP");
+    expect(
+      within(bothDlg).queryByText(
+        messages.doctors.deactivateDialog.noUnpaidBalance,
+      ),
+    ).not.toBeInTheDocument();
+
+    // Verify reading order: owed paragraph strictly precedes overpaid paragraph
+    const positionMask = owedNodes[0]!.compareDocumentPosition(overpaidNodes[0]!);
+    expect(Boolean(positionMask & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+    const dialogText = bothDlg.textContent ?? "";
+    expect(dialogText.indexOf("500 EGP")).toBeLessThan(
+      dialogText.indexOf("120 EGP"),
+    );
+
+    const confirmBtn = within(bothDlg).getByRole("button", {
+      name: messages.doctors.deactivateDialog.confirm,
+    });
+    expect(confirmBtn).toBeEnabled();
+    await user.click(confirmBtn);
+
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+    const deactivatePatch = calls.find(
+      (c) => c.url === "/api/doctors/81" && c.method === "PATCH",
+    );
+    expect(JSON.parse(deactivatePatch?.bodyText ?? "{}")).toEqual({
+      branchId: 1,
+      active: false,
+    });
+    expect(
+      within(screen.getByTestId("doctor-row-81")).getByText("Inactive"),
+    ).toBeInTheDocument();
+  });
+
+  it("renders simultaneous owed (500 EGP) and overpaid (120 EGP) warnings cleanly in RTL with dir='ltr' amounts and no netting", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-09T10:00:00Z"));
+    const expectedToDate = getCairoTodayDate();
+    const expectedFromDate = "2025-12-09";
+
+    applyDocumentLocale("ar");
+    expect(document.documentElement.dir).toBe("rtl");
+
+    const user = userEvent.setup();
+    const b1 = makeBranch(1, "BR1", "الفرع الرئيسي");
+    const mgr = makeUser({
+      id: 2,
+      role: "manager",
+      defaultBranchId: 1,
+      branches: [b1],
+    });
+
+    installFetchMock(async (call) => {
+      if (call.url === "/api/auth/me") {
+        return jsonResponse(200, { user: mgr });
+      }
+      if (call.url === "/api/branches") {
+        return jsonResponse(200, { branches: [b1], defaultBranchId: 1 });
+      }
+      if (call.url === "/api/doctors?branchId=1&includeInactive=true") {
+        return jsonResponse(200, {
+          doctors: [makeDoctor({ id: 91, name: "د. نادية Karim", active: true })],
+        });
+      }
+      if (call.url.startsWith("/api/reports/payout-balances")) {
+        return jsonResponse(
+          200,
+          makePayoutBalancesReport(1, expectedFromDate, expectedToDate, [
+            {
+              branchId: 1,
+              branchCode: "BR1",
+              doctorId: 91,
+              doctorName: "د. نادية Karim",
+              doctorActive: true,
+              owedAmount: 620,
+              paidAmount: 240,
+              outstandingAmount: 500,
+              overpaidAmount: 120,
+              openDateCount: 1,
+              oldestOpenDate: expectedToDate,
+              dates: [],
+            },
+          ]),
+        );
+      }
+      return jsonResponse(200, { status: "ok", database: "connected" });
+    });
+
+    renderAppAt(["/doctors"]);
+    await user.click(
+      within(await screen.findByTestId("doctor-row-91")).getByRole("button", {
+        name: messages.doctors.actions.deactivate,
+      }),
+    );
+
+    const dlg = await screen.findByRole("dialog");
+    const owedNodes = await within(dlg).findAllByText(
+      (_, node) =>
+        node?.tagName.toLowerCase() === "p" &&
+        node.textContent ===
+          "This doctor is still owed 500 EGP for the last 366 days. Deactivating does not pay or cancel this balance.",
+    );
+    const overpaidNodes = within(dlg).getAllByText(
+      (_, node) =>
+        node?.tagName.toLowerCase() === "p" &&
+        node.textContent ===
+          "This doctor was overpaid by 120 EGP in the last 366 days.",
+    );
+    expect(owedNodes).toHaveLength(1);
+    expect(overpaidNodes).toHaveLength(1);
+    expect(within(dlg).getByText("500 EGP")).toHaveAttribute("dir", "ltr");
+    expect(within(dlg).getByText("120 EGP")).toHaveAttribute("dir", "ltr");
+    expect(dlg).not.toHaveTextContent("380 EGP");
+    expect(
+      within(dlg).queryByText(messages.doctors.deactivateDialog.noUnpaidBalance),
+    ).not.toBeInTheDocument();
+    const pos = owedNodes[0]!.compareDocumentPosition(overpaidNodes[0]!);
+    expect(Boolean(pos & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+    expect(
+      within(dlg).getByRole("button", {
+        name: messages.doctors.deactivateDialog.confirm,
+      }),
+    ).toBeEnabled();
+  });
 });
