@@ -616,6 +616,11 @@ describe("Manager report CSV download buttons (Step 5.5b)", () => {
       await uiUser.click(
         screen.getByRole("button", { name: screenCase.presetToClick }),
       );
+      expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
+      expect(document.title).toBe(screenCase.loadedHeadingName);
+      expect(screen.getByTestId("csv-export-notes")).toHaveTextContent(
+        screenCase.expectedNote,
+      );
       expect(downloadBtn).toBeDisabled();
       expect(downloadBtn).toHaveAccessibleDescription(
         messages.reports.csvExport.disabledLoading,
@@ -640,6 +645,8 @@ describe("Manager report CSV download buttons (Step 5.5b)", () => {
         level: 1,
         name: screenCase.secondHeadingName,
       });
+      expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
+      expect(document.title).toBe(screenCase.secondHeadingName);
       expect(document.activeElement).toBe(initialH1);
       expect(downloadBtn).toBeEnabled();
 
@@ -651,6 +658,11 @@ describe("Manager report CSV download buttons (Step 5.5b)", () => {
       fireEvent.change(
         screen.getByLabelText(messages.reports.revenue.toDateLabel),
         { target: { value: "2026-12-20" } },
+      );
+      expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
+      expect(document.title).toBe(screenCase.secondHeadingName);
+      expect(screen.getByTestId("csv-export-notes")).toHaveTextContent(
+        screenCase.expectedNote,
       );
       expect(downloadBtn).toBeDisabled();
       expect(downloadBtn).toHaveAccessibleDescription(
@@ -688,6 +700,11 @@ describe("Manager report CSV download buttons (Step 5.5b)", () => {
         level: 1,
         name: screenCase.secondHeadingName,
       });
+      expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
+      expect(document.title).toBe(screenCase.secondHeadingName);
+      expect(screen.getByTestId("csv-export-notes")).toHaveTextContent(
+        screenCase.expectedNote,
+      );
       expect(downloadBtn).toBeEnabled();
 
       view.unmount();
@@ -1103,9 +1120,15 @@ describe("Manager report CSV download buttons (Step 5.5b)", () => {
     await uiUser.click(screen.getByRole("button", { name: messages.app.cancel }));
     expect(capturedExportSignal?.aborted).toBe(true);
     expect(screen.queryByTestId("csv-export-preparing")).not.toBeInTheDocument();
-    expect(screen.getByTestId("csv-export-status-note")).toHaveTextContent(
+    const cancelStatusNote = screen.getByTestId("csv-export-status-note");
+    expect(cancelStatusNote).toHaveTextContent(
       messages.reports.csvExport.cancelled,
     );
+    expect(cancelStatusNote).not.toHaveAttribute("role", "alert");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: messages.app.retry }),
+    ).not.toBeInTheDocument();
     expect(screen.getByTestId("csv-export-live-region")).toHaveTextContent(
       messages.reports.csvExport.cancelled,
     );
@@ -1120,6 +1143,10 @@ describe("Manager report CSV download buttons (Step 5.5b)", () => {
       firstDeferred.resolve(csvResponse("Reference\r\n"));
     });
     expect(spies.createObjectUrlSpy).not.toHaveBeenCalled();
+    expect(spies.clickedAnchors).toHaveLength(0);
+    expect(screen.getByTestId("csv-export-live-region")).toHaveTextContent(
+      messages.reports.csvExport.cancelled,
+    );
 
     // 3. Report change aborts: Scope change, Preset change, Custom date change, Refresh
     const startPendingExport = async () => {
@@ -1133,22 +1160,37 @@ describe("Manager report CSV download buttons (Step 5.5b)", () => {
       };
     };
 
-    // 3a. Scope change
+    const assertCancelledReportChangedNonErrorNote = (): void => {
+      const note = screen.getByTestId("csv-export-status-note");
+      expect(note).toHaveTextContent(
+        messages.reports.csvExport.cancelledReportChanged,
+      );
+      expect(note).not.toHaveAttribute("role", "alert");
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+      expect(
+        screen.queryByTestId("csv-export-error-banner"),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("button", { name: messages.app.retry }),
+      ).not.toBeInTheDocument();
+      expect(screen.getByTestId("csv-export-live-region")).toHaveTextContent(
+        messages.reports.csvExport.cancelledReportChanged,
+      );
+    };
+
+    // 3a. Scope change (plus late response after report-change abort never downloads)
     const scopeRun = await startPendingExport();
     await uiUser.selectOptions(
       screen.getByLabelText(messages.reports.revenue.scopeLabel),
       "1",
     );
     expect(scopeRun.signal.aborted).toBe(true);
-    expect(screen.getByTestId("csv-export-status-note")).toHaveTextContent(
-      messages.reports.csvExport.cancelledReportChanged,
-    );
-    expect(screen.getByTestId("csv-export-live-region")).toHaveTextContent(
-      messages.reports.csvExport.cancelledReportChanged,
-    );
-    expect(
-      screen.queryByTestId("csv-export-error-banner"),
-    ).not.toBeInTheDocument();
+    assertCancelledReportChangedNonErrorNote();
+    await act(async () => {
+      scopeRun.deferred.resolve(csvResponse("Reference\r\n"));
+    });
+    expect(spies.createObjectUrlSpy).not.toHaveBeenCalled();
+    expect(spies.clickedAnchors).toHaveLength(0);
 
     // 3b. Preset change
     const presetRun = await startPendingExport();
@@ -1156,33 +1198,31 @@ describe("Manager report CSV download buttons (Step 5.5b)", () => {
       screen.getByRole("button", { name: messages.reports.presets.yesterday }),
     );
     expect(presetRun.signal.aborted).toBe(true);
-    expect(screen.getByTestId("csv-export-status-note")).toHaveTextContent(
-      messages.reports.csvExport.cancelledReportChanged,
-    );
+    assertCancelledReportChangedNonErrorNote();
 
-    // 3c. Custom date change
+    // 3c. Custom date change (no focus move from date input to status note or Download button)
     await uiUser.click(
       screen.getByRole("button", { name: messages.reports.presets.custom }),
     );
     const customRun = await startPendingExport();
-    fireEvent.change(
-      screen.getByLabelText(messages.reports.revenue.fromDateLabel),
-      { target: { value: "2026-12-05" } },
+    const fromDateInput = screen.getByLabelText(
+      messages.reports.revenue.fromDateLabel,
     );
+    fromDateInput.focus();
+    fireEvent.change(fromDateInput, { target: { value: "2026-12-05" } });
     expect(customRun.signal.aborted).toBe(true);
-    expect(screen.getByTestId("csv-export-status-note")).toHaveTextContent(
-      messages.reports.csvExport.cancelledReportChanged,
-    );
+    assertCancelledReportChangedNonErrorNote();
+    expect(document.activeElement).toBe(fromDateInput);
 
-    // 3d. Refresh click
+    // 3d. Refresh click (focus stays on Refresh button, no focus move)
     const refreshRun = await startPendingExport();
-    await uiUser.click(
-      screen.getByRole("button", { name: messages.reports.revenue.refreshButton }),
-    );
+    const refreshBtn = screen.getByRole("button", {
+      name: messages.reports.revenue.refreshButton,
+    });
+    await uiUser.click(refreshBtn);
     expect(refreshRun.signal.aborted).toBe(true);
-    expect(screen.getByTestId("csv-export-status-note")).toHaveTextContent(
-      messages.reports.csvExport.cancelledReportChanged,
-    );
+    assertCancelledReportChangedNonErrorNote();
+    expect(document.activeElement).toBe(refreshBtn);
 
     // 4. Header branch change aborts and clears everything (shows no cancelled note)
     const branchRun = await startPendingExport();
@@ -1510,6 +1550,12 @@ describe("Manager report CSV download buttons (Step 5.5b)", () => {
       level: 1,
       name: "Revenue, All branches, 7 Dec 2026",
     });
+    expect(
+      screen.queryByTestId("csv-export-status-note"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("csv-export-error-banner"),
+    ).not.toBeInTheDocument();
     expect(
       screen.getByText(messages.reports.revenue.deletedBranchNotice),
     ).toBeInTheDocument();
